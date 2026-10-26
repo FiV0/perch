@@ -858,7 +858,7 @@ pub const UNTRUSTED_BEGIN: &str = "[BEGIN untrusted text";
 pub const UNTRUSTED_END: &str = "[END untrusted text]";
 
 /// How much of a pull request body goes into the prompt.
-const MAX_BODY_LINES: usize = 40;
+pub(crate) const MAX_BODY_LINES: usize = 40;
 /// How many of an issue's comments, and how much of each.
 const MAX_COMMENTS: usize = 12;
 const MAX_COMMENT_LINES: usize = 12;
@@ -1177,7 +1177,7 @@ pub(crate) fn untrusted_block(label: &str, text: &str) -> String {
 }
 
 /// The first `max` lines, and a mark when there were more.
-fn trimmed_lines(text: &str, max: usize) -> String {
+pub(crate) fn trimmed_lines(text: &str, max: usize) -> String {
     let lines: Vec<&str> = text.trim().lines().collect();
     let mut out = lines[..lines.len().min(max)].join("\n");
     if lines.len() > max {

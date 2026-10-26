@@ -27,6 +27,7 @@ pub use releases::{Release, ReleaseAsset};
 pub mod subscription;
 pub mod timeline;
 pub mod users;
+pub mod walkthrough;
 pub mod workflow_runs;
 
 pub use activity::{ActivityEvent, ActivityOutcome, ItemActivity};
@@ -94,4 +95,5 @@ pub use search::{SearchHit, SearchPage};
 pub use subscription::IssueViewerState;
 pub use timeline::{PullEvent, PullEventKind, Reference};
 pub use users::{AccountIdentity, BitbucketAccount, Profile};
+pub use walkthrough::{WalkFile, WalkStep, Walkthrough};
 pub use workflow_runs::{Check, CheckKind, CheckRunState, CheckState, Checks};
