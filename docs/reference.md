@@ -160,21 +160,23 @@ Perch fetches a pull request or issue when you open a notification or open
 the item by repository and number. For agents, you can also enable
 [repository history sync](configuration.md#repository-history) per repository.
 
-## Conversation and Code
+## Conversation, Walkthrough and Code
 
 At the top of an item, choose **Conversation** to read its description,
-timeline, and threads, or **Code** to open its files. In Code, file tabs sit
-above the editor and the [file tree](#the-file-tree) opens on the right.
+timeline, and threads, **Walkthrough** for an agent’s step-by-step walk through
+the branch (see [Walkthrough](#walkthrough)), or **Code** to open its files. In
+Code, file tabs sit above the editor and the [file tree](#the-file-tree) opens
+on the right.
 
 If Bitbucket Cloud loses the source commit when a fork is deleted, you can still
 open the PR and read its conversation. Code can reopen an existing checkout.
 Without a checkout, Code explains why the files are unavailable.
 
 On an issue, **Code** shows a read-only checkout of the repository’s default
-branch. Perch creates it when you first open an issue in that repository. The
-file tree shows the branch, commit, and last fetch time. Use its refresh button
-to fetch now. Opening an issue also fetches, at most once per minute per
-repository.
+branch. Perch creates it when you first open an issue in that repository. There
+is no change on it to walk through, so issues have no Walkthrough. The file tree
+shows the branch, commit, and last fetch time. Use its refresh button to fetch
+now. Opening an issue also fetches, at most once per minute per repository.
 
 Issues in the same repository share this checkout. A fetch updates all their
 open files. Click a file mentioned in the issue or use `Cmd-P` to find it. To
@@ -182,7 +184,8 @@ edit the code, choose **Start Work** for a [separate worktree](#work).
 
 New items open in Conversation. Until you quit, each item remembers its view and
 open tabs. Closing the last file leaves you in Code. Switch back to Conversation
-when you want to reply.
+when you want to reply. Walkthrough has no `Cmd-Shift-` key: `Cmd-Shift-3`, `-4`
+and `-5` are the system's screenshot keys.
 
 | Action | Key |
 |---|---|
@@ -194,6 +197,56 @@ when you want to reply.
 
 See [Keyboard shortcuts](#keyboard-shortcuts) for the full list and how to
 change a binding.
+
+## Walkthrough
+
+Code lists a branch's files in the order of the tree. Walkthrough has an agent
+take you through the change in the order it is best read: what the rest
+builds on first, then what uses it, following the data through the system.
+
+Until there is one, the pane offers **Write walkthrough with Claude**, or
+with Codex or Gemini, with the model and effort pickers beside it; the pick
+is the one the next composer starts on too. The agent reads the branch, the merge base to
+the head, whatever the scope menu says, and showing Walkthrough sets the
+item's scope to Branch without changing the one remembered for the next item.
+It runs under Ask's rules (see [What the agent can and cannot
+do](#what-the-agent-can-and-cannot-do)), changes nothing, and is not an agent
+run: it has no thread and no row under Agents. The pane shows what it is
+doing, with **Stop**; it goes on when you leave the tab or the item, and a
+toast says when the walkthrough is ready. A branch of more than 150 changed
+files is left to Code, and a run is stopped after 20 minutes.
+
+The answer is checked before anything of it shows: a step must name a changed
+file and hunks it has, and an answer that is not one JSON object is no
+walkthrough. A hunk is Code's own: the lines between two of the folds Code
+makes, numbered down the file.
+
+Each step is a page. The strip over it has **Step 3 of 9 · scan.rs**, whose
+menu lists the steps, says who wrote the walkthrough for which commit, and has
+**Write it again**; the previous and next arrows; a dot for each step; and,
+on its right, Code's controls for the file. The summary on the left is the
+agent's, with code, text diagrams and links into the code; under it,
+**Discussion here** lists the threads in the step's hunks, and a row opens
+Conversation on the thread's card. The diff on the right is Code's editor over
+the step's hunks: what another step has is behind a divider that names the
+step, with **Go**, and what no step has behind one with **Show**. Turning off
+**Fold to changes** in the strip's view menu shows the file's whole diff
+until you leave the step. A link in
+the summary to a line the step shows stays on the step and lights the line;
+any other goes to Code, and `Ctrl--` comes back. Walkthrough adds no tab to
+Code.
+
+A walkthrough is written for one commit. When a push changes a file a step is
+about, the step says so and shows the file's whole diff as it is now, and a
+pill says how many steps changed and how many files are new, with
+**Rewrite**, which writes those steps again with the walkthrough's own agent
+and leaves the rest as they were. Each item keeps one walkthrough, in the
+cache; nothing of it is sent anywhere.
+
+| Action | Key |
+|---|---|
+| Next, previous step | `Ctrl-D`, `Ctrl-U` |
+| Next, previous change in the step | `]`, `[` |
 
 ## Timeline
 

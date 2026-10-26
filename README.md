@@ -48,10 +48,11 @@ agent CLI versions, and language server setup, see the
 ## Work with coding agents
 
 Ask Claude Code, Codex, Gemini (via `agy`), or OpenCode to explain a change,
-review a diff, or work on a branch in its own Git worktree. Sign in to the
-agent CLI on the machine with the checkout. That can be your desktop or an
-SSH host running Perch’s engine. Review agent findings locally, then select
-the comments you want to send to the author.
+walk through a branch step by step, review a diff, or work on a branch in its
+own Git worktree. Sign in to the agent CLI on the machine with the checkout.
+That can be your desktop or an SSH host running Perch’s engine. Walkthroughs
+are read-only and stay local in Perch; review agent findings locally, then
+select the comments you want to send to the author.
 
 - [Field Guide](https://perch.chat/guide/) · [Review your first pull request](https://perch.chat/guide/first-review.html) · [Work on an SSH host](https://perch.chat/guide/remote-engine.html)
 - [Configuration and account examples](docs/configuration.md) · [Building from source and running local forge fixtures](DEVELOPER.md)
