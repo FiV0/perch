@@ -165,6 +165,16 @@ fn destination(
             ToastOpen::FeedbackPreview => {
                 crate::ui::feedback::open(state, review, crate::feedback::FeedbackKind::Bug, None)
             }
+            ToastOpen::Walkthrough { item_id } => {
+                if review.is_item(item_id) {
+                    review.go_to_step(None);
+                    review.show_tab(crate::review::model::ItemTab::Walkthrough);
+                    return;
+                }
+                review.open_on_walkthrough(item_id);
+                let navigation_id = backend.open_item(item_id);
+                state.begin_item_review(review, "Reading the pull request", item_id, navigation_id);
+            }
         }
     })
 }

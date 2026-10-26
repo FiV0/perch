@@ -211,7 +211,7 @@ pub enum Name {
 }
 
 impl Name {
-    fn text(&self) -> &str {
+    pub(crate) fn text(&self) -> &str {
         match self {
             Name::Login(text) | Name::Plain(text) => text,
         }
@@ -1231,12 +1231,22 @@ pub fn news_pill(
     shown: impl Fn() -> bool + 'static,
     on_refresh: impl Fn() + 'static,
 ) -> impl IntoView {
+    news_pill_with(label, || "Refresh".to_string(), shown, on_refresh)
+}
+
+/// `news_pill`, with its button saying `button`: Rewrite, Stop.
+pub fn news_pill_with(
+    label: impl Fn() -> String + 'static,
+    button: impl Fn() -> String + 'static,
+    shown: impl Fn() -> bool + 'static,
+    on_refresh: impl Fn() + 'static,
+) -> impl IntoView {
     use floem::event::listener as el;
     let hovered = RwSignal::new(false);
     Container::new(
         Stack::horizontal((
             Label::derived(label).style(|s| s.font_size(theme::TEXT_META).color(theme::news_fg())),
-            Label::new("Refresh")
+            Label::derived(button)
                 .debug_name("news refresh")
                 .style(move |s| {
                     s.height(22.0)

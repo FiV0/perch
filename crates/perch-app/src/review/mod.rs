@@ -52,6 +52,7 @@ pub mod tabs;
 pub mod threads;
 pub mod timeline;
 pub mod tree;
+pub mod walkthrough;
 pub mod wrap;
 
 use std::rc::Rc;
@@ -192,9 +193,24 @@ pub fn review_view(app: AppState, state: ReviewState, backend: Rc<Backend>) -> i
 /// Whether the pane shows Code: its tabs and the editor. An item with no
 /// files shows Conversation whatever its tab says. Tracked.
 fn showing_code(state: ReviewState) -> bool {
-    matches!(state.phase.get(), Phase::Issue | Phase::Ready)
-        && state.tab.get() == ItemTab::Code
-        && state.has_files()
+    showing(state) == ItemTab::Code
+}
+
+/// What the pane shows: the tab, or Conversation for an item with no
+/// files, whatever its tab says. Tracked.
+fn showing(state: ReviewState) -> ItemTab {
+    let files = matches!(state.phase.get(), Phase::Issue | Phase::Ready) && state.has_files();
+    match state.tab.get() {
+        ItemTab::Code if files => ItemTab::Code,
+        ItemTab::Walkthrough if files && state.has_branch() => ItemTab::Walkthrough,
+        _ => ItemTab::Conversation,
+    }
+}
+
+/// Whether the item's own pill is up: GitHub has news about it, or its
+/// pull request moved. Tracked.
+pub fn item_pill_up(state: ReviewState) -> bool {
+    moved_head(state).is_some() || state.upstream_changed.get()
 }
 
 /// The head the pull request moved to that the files on screen are not
@@ -253,7 +269,7 @@ fn item_view(
 ) -> impl IntoView {
     // A memo, so the pane is built again when what it shows changes and
     // not on every write to the tab.
-    let showing = floem::reactive::Memo::new(move |_| showing_code(state));
+    let showing = floem::reactive::Memo::new(move |_| showing(state));
     // Whether Code is waiting on the checkout, and whether that failed.
     let pending = floem::reactive::Memo::new(move |_| {
         state.files_pending.with(|pending| match pending {
@@ -266,7 +282,10 @@ fn item_view(
     Stack::vertical((
         dyn_container(
             move || (showing.get(), pending.get()),
-            move |(code, pending)| {
+            move |(tab, pending)| {
+                // While a pull request's checkout is being made, Walkthrough
+                // says what Code says.
+                let code = tab != ItemTab::Conversation;
                 if code && pending == Some(false) {
                     header::preparing_card(
                         move || match state.files_pending.get() {
@@ -291,6 +310,8 @@ fn item_view(
                     )
                     .debug_name("files failed")
                     .into_any()
+                } else if tab == ItemTab::Walkthrough {
+                    walkthrough::pane(app, state, backend.clone(), open_file.clone()).into_any()
                 } else if code {
                     editor::editor_pane(app, state, backend.clone(), open_file.clone()).into_any()
                 } else {
@@ -311,7 +332,7 @@ fn item_view(
                 ),
                 None => format!("New activity on {}", state.forge_name()),
             },
-            move || moved_head(state).is_some() || state.upstream_changed.get(),
+            move || item_pill_up(state),
             move || {
                 refresh(app, state, &refresh_backend);
             },

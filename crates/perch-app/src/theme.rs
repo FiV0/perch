@@ -847,6 +847,18 @@ pub const REVIEW_HEADER_HEIGHT: f64 = TITLEBAR_HEIGHT;
 /// The room at either end of the bar over the item.
 pub const REVIEW_HEADER_PADDING: f64 = 14.0;
 pub const TAB_HEIGHT: f64 = 42.0;
+
+/// How much of Walkthrough's pane a step's summary takes, and the least
+/// and the most, in points; the diff takes the rest.
+pub const WALK_SUMMARY_FRACTION: f64 = 0.4;
+pub const WALK_SUMMARY_MIN: f64 = 320.0;
+pub const WALK_SUMMARY_MAX: f64 = 560.0;
+
+/// How many steps Walkthrough's strip draws a dot for; past it, a bar as
+/// wide as that many dots. A dot's size and the room between two.
+pub const WALK_MAX_DOTS: usize = 24;
+pub const WALK_DOT: f64 = 8.0;
+pub const WALK_DOT_GAP: f64 = 5.0;
 /// Widest a tab grows before its name is ellipsized.
 pub const TAB_MAX_WIDTH: f64 = 210.0;
 

@@ -2121,7 +2121,7 @@ pub(super) fn quiet_menu_button_when(
 }
 
 /// `quiet_menu_button` with words for a face, in a colour of their own.
-fn tinted_menu_button(
+pub(crate) fn tinted_menu_button(
     label: impl Fn() -> String + 'static,
     color: impl Fn() -> floem::peniko::Color + 'static,
     menu: impl Fn() -> crate::ui::menu::Menu + 'static,
@@ -2607,7 +2607,7 @@ pub(crate) fn collapsed_card_row(
 
 /// The author's display name. In a collapsed card, passing the agent's
 /// `run` includes its model and effort. A login links to its profile.
-fn author_name(app: AppState, author: &Author, run: Option<&RunRecord>) -> Name {
+pub(crate) fn author_name(app: AppState, author: &Author, run: Option<&RunRecord>) -> Name {
     match author {
         Author::User => app
             .current_viewer()

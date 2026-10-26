@@ -427,18 +427,19 @@ pub fn running_mark(state: ReviewState, thread_id: String) -> impl IntoView {
 /// the pointer, and Stop, or Cancel while it waits for its turn. The
 /// labels follow the run, so the line is built once for it.
 pub fn run_header(app: AppState, backend: Rc<Backend>, live: Memo<RunRecord>) -> impl IntoView {
+    let run_id = live.with_untracked(|run| run.id.clone());
+    run_header_with(app, live, Rc::new(move || backend.cancel_run(&run_id)))
+}
+
+/// `run_header` for a run that is not in the registry, a walkthrough's
+/// say, which `stop` stops.
+pub fn run_header_with(app: AppState, live: Memo<RunRecord>, stop: Rc<dyn Fn()>) -> impl IntoView {
     let hovered = RwSignal::new(false);
     let doing = Memo::new(move |_| live.with(doing_now));
     let status = Memo::new(move |_| live.with(|run| run.status));
     let usage = Memo::new(move |_| live.with(usage_label));
-    let run_id = live.with_untracked(|run| run.id.clone());
     let stop = cards::tip_with(
-        icon_button(
-            || SidebarIcon::Stop,
-            theme::fg_muted,
-            move || backend.cancel_run(&run_id),
-        )
-        .debug_name("run-stop"),
+        icon_button(|| SidebarIcon::Stop, theme::fg_muted, move || stop()).debug_name("run-stop"),
         move || {
             if status.get_untracked() == RunStatus::Queued {
                 "Cancel".to_string()

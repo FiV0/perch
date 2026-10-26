@@ -757,7 +757,8 @@ pub fn app_view(state: AppState, review: ReviewState, backend: Rc<Backend>) -> i
                 if let Some(paging) = paging {
                     let showing = match review.tab.get() {
                         crate::review::model::ItemTab::Conversation => true,
-                        crate::review::model::ItemTab::Code => {
+                        crate::review::model::ItemTab::Code
+                        | crate::review::model::ItemTab::Walkthrough => {
                             review.active_file().is_some_and(|f| !f.truncated) && !review.drawn()
                         }
                     };
@@ -782,8 +783,9 @@ pub fn app_view(state: AppState, review: ReviewState, backend: Rc<Backend>) -> i
                     None
                 } else {
                     match review.tab.get() {
-                        crate::review::model::ItemTab::Code => {
-                            (review.active.with(Option::is_some) && !review.drawn())
+                        crate::review::model::ItemTab::Code
+                        | crate::review::model::ItemTab::Walkthrough => {
+                            (review.shown_path().is_some() && !review.drawn())
                                 .then_some(crate::review::find::Pane::Code)
                         }
                         crate::review::model::ItemTab::Conversation => {
@@ -960,6 +962,18 @@ pub fn app_view(state: AppState, review: ReviewState, backend: Rc<Backend>) -> i
                         return EventPropagation::Stop;
                     }
                     return EventPropagation::Continue;
+                }
+                // Ctrl-D goes to the walkthrough's next step and Ctrl-U to
+                // the one before, from anywhere on Walkthrough but a box
+                // being typed in, which kept its keys above. Caught on the
+                // way down, as `a` is, so the editor, which maps Ctrl-U to
+                // undoing a selection off macOS, does not take it first.
+                if review.tab.get() == crate::review::model::ItemTab::Walkthrough
+                    && key.modifiers == Modifiers::CONTROL
+                    && matches!(key.code, Code::KeyD | Code::KeyU)
+                {
+                    crate::review::walkthrough::step_by(review, key.code == Code::KeyD);
+                    return EventPropagation::Stop;
                 }
                 // The navigation keys, VS Code's: F12 goes to the definition
                 // of the caret's symbol, Cmd-F12 to its implementations,
@@ -1139,6 +1153,15 @@ pub fn app_view(state: AppState, review: ReviewState, backend: Rc<Backend>) -> i
                         }
                         return EventPropagation::Stop;
                     }
+                }
+                // `]` and `[` on Walkthrough go to the step's next and
+                // previous change.
+                if review.tab.get() == crate::review::model::ItemTab::Walkthrough
+                    && key.modifiers.is_empty()
+                    && matches!(key.code, Code::BracketRight | Code::BracketLeft)
+                {
+                    crate::review::tabs::jump_to_change(review, key.code == Code::BracketRight);
+                    return EventPropagation::Stop;
                 }
                 // Cmd-W with no file to close closes the item, as the X does.
                 if keymap::pressed(Action::Close, key, in_box) {
@@ -2846,6 +2869,7 @@ mod tests {
         };
         let showing = |review: &ReviewState| match review.tab.get() {
             ItemTab::Conversation => "conversation".to_string(),
+            ItemTab::Walkthrough => "walkthrough".to_string(),
             ItemTab::Code => review.active.get().unwrap_or_default(),
         };
 

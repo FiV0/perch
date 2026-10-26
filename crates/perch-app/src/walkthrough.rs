@@ -28,6 +28,15 @@ pub const WALKTHROUGH_MAX_FILES: usize = 150;
 /// How long a walkthrough run may take before Perch stops it.
 pub const WALK_RUN_LIMIT: std::time::Duration = std::time::Duration::from_secs(20 * 60);
 
+/// The agent's name as the pane and the check say it.
+pub fn agent_name(backend: perch_agent::Backend) -> &'static str {
+    match backend {
+        perch_agent::Backend::ClaudeCode => "Claude",
+        perch_agent::Backend::Codex => "Codex",
+        perch_agent::Backend::Gemini => "Gemini",
+    }
+}
+
 /// A title's most characters, past which it is cut with an ellipsis.
 const MAX_TITLE: usize = 80;
 
@@ -712,6 +721,134 @@ pub fn landing(walk: &Walkthrough, merged: &[WalkStep], on: &str) -> Option<Stri
         .find(|before| merged.iter().any(|s| s.id == before.id))
         .map(|s| s.id.clone())
         .or(first)
+}
+
+// ---------------------------------------------------------------------------
+// The run as it goes
+// ---------------------------------------------------------------------------
+
+/// A walkthrough run as the pane draws it, folded from the agent's events
+/// as they come: a run record that is never stored, its tool calls as
+/// steps, and the last thing the agent said, which is the answer. The
+/// agent's words are not steps: the last of them is the JSON, which is
+/// for the check and not for the reader.
+#[derive(Debug, Clone, Default)]
+pub struct Progress {
+    pub run: perch_github::RunRecord,
+    /// Each pending call's step, by the call's id.
+    tools: HashMap<String, usize>,
+    pub answer: String,
+}
+
+impl Progress {
+    /// A run asked of `backend` (by `perch_agent::Backend::name`), at
+    /// `model` and `effort`, starting now.
+    pub fn new(backend: &str, model: &str, effort: &str) -> Self {
+        let run = perch_github::RunRecord {
+            id: "walkthrough".into(),
+            backend: backend.into(),
+            requested_model: model.into(),
+            requested_effort: effort.into(),
+            effort: effort.into(),
+            queued_at: jiff::Timestamp::now(),
+            ..Default::default()
+        };
+        Self {
+            run,
+            tools: HashMap::new(),
+            answer: String::new(),
+        }
+    }
+
+    pub fn apply(&mut self, event: &perch_agent::RunEvent) {
+        use perch_agent::RunEvent;
+        use perch_github::{RunStatus, RunStep};
+        let run = &mut self.run;
+        match event {
+            RunEvent::Started { model, .. } => {
+                if !model.is_empty() {
+                    run.model = model.clone();
+                }
+                if run.status != RunStatus::Stopping {
+                    run.status = RunStatus::Running;
+                }
+                run.started_at.get_or_insert_with(jiff::Timestamp::now);
+            }
+            RunEvent::Text(text) => {
+                if !text.trim().is_empty() {
+                    self.answer = text.clone();
+                }
+            }
+            RunEvent::ToolCall {
+                id,
+                summary,
+                parent_id,
+                ..
+            } => {
+                let summary = match parent_id {
+                    Some(_) => format!("↳ {summary}"),
+                    None => summary.clone(),
+                };
+                self.tools.insert(id.clone(), run.steps.len());
+                run.latest_activity = Some(summary.clone());
+                run.steps.push(RunStep {
+                    summary,
+                    ok: true,
+                    note: false,
+                    pending: true,
+                    user: false,
+                });
+            }
+            RunEvent::ToolResult { id, ok, summary } => {
+                if let Some(step) = self.tools.remove(id).and_then(|i| run.steps.get_mut(i)) {
+                    step.ok = *ok;
+                    step.pending = false;
+                    if !ok && !summary.is_empty() {
+                        step.summary = format!("{}: {summary}", step.summary);
+                    }
+                }
+            }
+            RunEvent::PermissionDenied { tool, message } => {
+                let summary = match tool {
+                    Some(tool) => format!("{tool}: {message}"),
+                    None => message.clone(),
+                };
+                run.steps.push(RunStep {
+                    summary,
+                    ok: false,
+                    note: false,
+                    pending: false,
+                    user: false,
+                });
+            }
+            RunEvent::Usage {
+                input_tokens,
+                output_tokens,
+                cached_input_tokens,
+            } => {
+                run.usage = Some(perch_github::RunUsage {
+                    input_tokens: *input_tokens,
+                    output_tokens: *output_tokens,
+                    cached_input_tokens: *cached_input_tokens,
+                });
+            }
+            RunEvent::Finished { cost_usd, .. } => {
+                run.status = RunStatus::Completed;
+                run.cost_usd = *cost_usd;
+                run.ended_at = Some(jiff::Timestamp::now());
+            }
+            RunEvent::Failed { message } => {
+                run.status = RunStatus::Failed;
+                run.error = Some(message.clone());
+                run.ended_at = Some(jiff::Timestamp::now());
+            }
+            RunEvent::Stopped { .. } => {
+                run.status = RunStatus::Stopped;
+                run.ended_at = Some(jiff::Timestamp::now());
+            }
+            RunEvent::Steered(_) | RunEvent::Approval { .. } | RunEvent::Report { .. } => {}
+        }
+    }
 }
 
 #[cfg(test)]

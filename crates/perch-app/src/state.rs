@@ -333,6 +333,9 @@ pub enum ToastOpen {
     },
     /// Send Feedback's preview, dropped down from the feedback icon.
     FeedbackPreview,
+    /// An item's walkthrough, just written: the item opens on
+    /// Walkthrough at step 1.
+    Walkthrough { item_id: String },
 }
 
 pub use perch_engine::feedback::Tone;
@@ -450,6 +453,10 @@ pub struct AppState {
     /// What was typed into each branch's pull request form, by item, until
     /// Perch quits or the pull request is opened.
     pub pull_request_drafts: RwSignal<HashMap<String, crate::review::open_pull::PullRequestDraft>>,
+    /// The items this window started a walkthrough run on, until it ends:
+    /// a run that ends while its item is not on Walkthrough here says so
+    /// in this window, and not in every other.
+    pub walk_started: RwSignal<std::collections::HashSet<String>>,
     /// What was typed into each pull request's Close as issue form, by
     /// item, until Perch quits or the issue is opened.
     pub issue_drafts: RwSignal<HashMap<String, crate::review::close_as_issue::IssueDraft>>,
@@ -687,6 +694,7 @@ impl AppState {
             reload: RwSignal::new(Vec::new()),
             agent_runs: RwSignal::new(Arc::new(Vec::new())),
             pull_request_drafts: RwSignal::new(HashMap::new()),
+            walk_started: RwSignal::new(std::collections::HashSet::new()),
             issue_drafts: RwSignal::new(HashMap::new()),
             description_rewrites: RwSignal::new(HashMap::new()),
             agent_run_events: RwSignal::new(HashMap::new()),
@@ -3605,6 +3613,13 @@ impl AppState {
                     review.resolving_conflicts.set(false);
                 }
             }
+            event @ (Event::Walkthrough { .. }
+            | Event::WalkthroughProgress { .. }
+            | Event::WalkthroughWritten { .. }
+            | Event::WalkthroughFailed { .. }
+            | Event::WalkthroughStopped { .. }) => {
+                crate::review::walkthrough::apply(*self, review, event)
+            }
             Event::PullRequestDescription { item_id, outcome } => {
                 if review.is_item(&item_id) {
                     review.describing.set(false);
@@ -4176,6 +4191,11 @@ impl AppState {
             | Event::ScopeReady { .. }
             | Event::ViewedReady { .. }
             | Event::SearchResults { .. }
+            | Event::Walkthrough { .. }
+            | Event::WalkthroughProgress { .. }
+            | Event::WalkthroughWritten { .. }
+            | Event::WalkthroughFailed { .. }
+            | Event::WalkthroughStopped { .. }
             | Event::LspReferences { .. } => {}
             // Reopening each window's item when connected again is the
             // window list's, which holds the handles.

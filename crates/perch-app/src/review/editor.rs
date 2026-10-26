@@ -53,7 +53,7 @@ use perch_core::CommentThread;
 use crate::backend::Backend;
 use crate::icons::{self, SidebarIcon};
 use crate::review::cards;
-use crate::review::doc::{self, Card, CardId, Doc, DocRow, Reveals, Run, Tint};
+use crate::review::doc::{self, Card, CardId, Doc, DocRow, Hidden, Reveals, Run, Tint};
 use crate::review::find;
 use crate::review::gutter::{
     self, column_offset, diff_gutter, plain_gutter, side_gutter, visible_lines,
@@ -61,7 +61,7 @@ use crate::review::gutter::{
 use crate::review::hierarchy;
 use crate::review::hover;
 use crate::review::model::{
-    display_line_of_base_line, Composer, FilePlace, Layout, LiveDoc, LiveDocs, LiveFile,
+    display_line_of_base_line, Composer, FilePlace, ItemTab, Layout, LiveDoc, LiveDocs, LiveFile,
     LiveLayout, LoadedFile, Paging, ReviewState,
 };
 use crate::review::navigation;
@@ -94,11 +94,19 @@ pub fn editor_pane(
                 state.pending_jump.set(None);
                 let base = state.pending_jump_base.get_untracked();
                 state.pending_jump_base.set(false);
-                if state
-                    .active
-                    .with_untracked(|a| a.as_deref() != Some(path.as_str()))
+                // From a walkthrough's step, a jump goes to Code, which
+                // opens the file in a tab as any jump does there; the
+                // place left is remembered already.
+                let walking = state.tab.get_untracked() == ItemTab::Walkthrough;
+                if walking
+                    || state
+                        .active
+                        .with_untracked(|a| a.as_deref() != Some(path.as_str()))
                 {
                     state.open_for_jump(|| open_file(&path));
+                }
+                if walking {
+                    state.tab.set(ItemTab::Code);
                 }
                 state.jump_base.set(base);
                 state.jump_caret.set(Some((line, column)));
@@ -177,7 +185,7 @@ pub fn editor_pane(
                 // of the file the same way, and so is markdown flipped to
                 // its preview.
                 move || {
-                    let path = state.active.get();
+                    let path = state.shown_path();
                     let source = path.as_deref().is_some_and(|path| state.shows_source(path));
                     let preview = path
                         .as_deref()
@@ -295,31 +303,40 @@ struct Inputs {
     cards: Vec<Card>,
     /// The columns a row holds while lines wrap; `None` while they run on.
     wrap: Option<usize>,
+    /// The runs of the file's hunks a walkthrough's step hides; none on
+    /// Code.
+    hidden: Vec<Hidden>,
 }
 
 impl Inputs {
-    /// `file`'s stacked document; see `stacked_doc`.
+    /// `file`'s stacked document; see `stacked_doc`. With the hidden runs
+    /// behind their dividers.
     fn stacked(&self, file: &LoadedFile) -> Doc {
-        stacked_doc(
-            file,
-            self.folded,
-            &self.anchors,
-            &self.reveals,
+        doc::build_hiding(
+            &file.buffer,
+            &folds_of(file, self.folded, &self.anchors, &self.reveals),
+            &self.hidden,
             &self.cards,
             self.wrap,
         )
     }
 
-    /// `file`'s split documents; see `split_doc`.
+    /// `file`'s split documents; see `split_doc`. With the hidden runs
+    /// behind their dividers.
     fn split(&self, file: &LoadedFile) -> Option<(Doc, Doc)> {
-        split_doc(
-            file,
-            self.folded,
-            &self.anchors,
-            &self.reveals,
+        if !splits(file) {
+            return None;
+        }
+        let base = file.base_buffer.as_ref()?;
+        Some(doc::build_split_hiding(
+            &file.alignment,
+            &base.text,
+            &file.buffer,
+            &folds_of(file, self.folded, &self.anchors, &self.reveals),
+            &self.hidden,
             &self.cards,
             self.wrap,
-        )
+        ))
     }
 }
 
@@ -331,25 +348,35 @@ impl Inputs {
 struct Memos {
     anchors: Memo<Vec<(usize, usize)>>,
     cards: Memo<Vec<Card>>,
+    /// The runs a walkthrough's step hides, as the step, its Show whole
+    /// and what Show put back say, for the file as it is now.
+    hidden: Memo<Vec<Hidden>>,
 }
 
 impl Memos {
-    fn new(state: ReviewState, file: &Arc<LoadedFile>) -> Self {
+    fn new(state: ReviewState, file: &Arc<LoadedFile>, live: LiveFile) -> Self {
         let anchors_file = file.clone();
         let cards_file = file.clone();
         Self {
             anchors: Memo::new(move |_| state.anchors_in(&anchors_file.path)),
             cards: Memo::new(move |_| state.cards_in(&cards_file.path)),
+            hidden: Memo::new(move |_| {
+                live.with(|file| crate::review::walkthrough::hidden_in(state, file))
+            }),
         }
     }
 
     fn inputs(&self, state: ReviewState, file: &LoadedFile, wrap: Option<usize>) -> Inputs {
+        // A step is folded to its changes whatever Code's Show whole says
+        // of the file: the step's own Show whole hides nothing instead.
+        let walking = state.tab.get() == ItemTab::Walkthrough;
         Inputs {
-            folded: state.folded(&file.path),
+            folded: walking || state.folded(&file.path),
             anchors: self.anchors.get(),
             reveals: state.reveals_for(&file.path, &file.blob),
             cards: self.cards.get(),
             wrap,
+            hidden: self.hidden.get(),
         }
     }
 }
@@ -416,17 +443,17 @@ fn code_view(
     layout: Layout,
     backend: Rc<Backend>,
 ) -> impl IntoView {
-    let memos = Memos::new(state, &file);
+    // New sides of the file that fit this editor are set in here, and
+    // the effects below edit them into its documents; others built a new
+    // editor, in `finish_load`, and this one is on its way out.
+    let live = RwSignal::new(file.clone());
+    let memos = Memos::new(state, &file, live);
     let split = Effect::untrack(|| match layout {
         Layout::Split => memos
             .inputs(state, &file, first_columns(state, Layout::Split))
             .split(&file),
         Layout::Stacked => None,
     });
-    // New sides of the file that fit this editor are set in here, and
-    // the effects below edit them into its documents; others built a new
-    // editor, in `finish_load`, and this one is on its way out.
-    let live = RwSignal::new(file.clone());
     let path = file.path.clone();
     Effect::new(move |_| {
         let Some(new) = state.files.with(|m| m.get(&path).cloned()) else {
@@ -542,7 +569,7 @@ fn stacked_view(
     );
     wire_place(
         state,
-        file.path.clone(),
+        place_key(state, &file.path),
         doc,
         viewport,
         scroll_to,
@@ -578,7 +605,7 @@ fn stacked_view(
         // relative position; the editor fills it. The cards are over the
         // dividers, since a card is never in a divider.
         Stack::vertical((
-            over_tints(editor, doc, viewport),
+            over_tints(state, editor, doc, viewport),
             divider_layer(state, live_file, doc, viewport, scroll_delta, Bars::Editor),
             card_layer(
                 app,
@@ -918,28 +945,43 @@ pub(crate) fn row_tint(row: &DocRow) -> Option<Color> {
 /// selection on every changed line; here the selection is over the tint,
 /// as the text is. The tint runs from the gutter's edge, across the gap
 /// before the text, which a line style left bare.
-fn tint_layer(doc: RwSignal<Arc<Doc>>, viewport: RwSignal<Rect>) -> impl IntoView {
+fn tint_layer(
+    state: ReviewState,
+    doc: RwSignal<Arc<Doc>>,
+    viewport: RwSignal<Rect>,
+) -> impl IntoView {
     let line_height = theme::code_line_height() as f64;
     let visible = move || {
         let vp = viewport.get();
+        // A line a link went to, lit for a moment, as a card is when its
+        // gutter marker is clicked.
+        let flash = state.flash_line.get();
         doc.with(|d| {
             visible_lines(vp.y0, vp.height(), line_height, d.len())
                 .into_iter()
-                .map(|row| (row, d.behind(row).clone()))
+                .map(|row| {
+                    let lit = flash.is_some() && d.head_line(row) == flash;
+                    (row, d.behind(row).clone(), lit)
+                })
                 .collect::<Vec<_>>()
         })
     };
     let column = dyn_stack(
         visible,
-        |(row, entry)| (*row, entry.clone()),
-        move |(row, entry)| {
+        |(row, entry, lit)| (*row, entry.clone(), *lit),
+        move |(row, entry, lit)| {
             Empty::new()
                 .debug_name(format!("tint:{row}"))
                 .style(move |s| {
+                    let tint = if lit {
+                        Some(theme::find_current_bg())
+                    } else {
+                        row_tint(&entry)
+                    };
                     s.width_full()
                         .height(line_height)
                         .flex_shrink(0.0_f32)
-                        .apply_opt(row_tint(&entry), |s, bg| s.background(bg))
+                        .apply_opt(tint, |s, bg| s.background(bg))
                 })
         },
     )
@@ -960,6 +1002,7 @@ fn tint_layer(doc: RwSignal<Arc<Doc>>, viewport: RwSignal<Rect>) -> impl IntoVie
 /// tint layer over that, and the editor over both, painting no background
 /// of its own and set in from the left by the gap before the code.
 fn over_tints(
+    state: ReviewState,
     editor: impl IntoView + 'static,
     doc: RwSignal<Arc<Doc>>,
     viewport: RwSignal<Rect>,
@@ -972,7 +1015,7 @@ fn over_tints(
             .min_width(0.0)
             .padding_left(theme::CODE_GUTTER_GAP)
     });
-    Stack::vertical((tint_layer(doc, viewport), editor))
+    Stack::vertical((tint_layer(state, doc, viewport), editor))
         .debug_name("tinted editor")
         .style(|s| {
             s.size_full()
@@ -1046,7 +1089,24 @@ fn divider_layer(
         |(span, run)| (span.clone(), *run),
         move |(span, _)| divider_bar(state, file, doc, labels, span, viewport, scroll_delta, bars),
     )
-    .style(|s| s.size_full());
+    .style(|s| s.absolute().inset(0.0).size_full());
+    // A walkthrough's step's hidden runs, each behind a row of its own
+    // that says where its hunks are.
+    let hidden = dyn_stack(
+        move || {
+            let vp = viewport.get();
+            doc.with(|d| {
+                visible_lines(vp.y0, vp.height(), line_height, d.len())
+                    .into_iter()
+                    .filter_map(|row| d.hidden_of(row).map(|h| (row, h)))
+                    .collect::<Vec<_>>()
+            })
+        },
+        |(row, hidden)| (*row, *hidden),
+        move |(row, hidden)| hidden_bar(state, row, hidden, viewport, scroll_delta, bars),
+    )
+    .style(|s| s.absolute().inset(0.0).size_full());
+    let stack = Stack::new((stack, hidden)).style(|s| s.size_full());
 
     // A click on a bar gives the keyboard to the layer, which stays as
     // the bars scroll, so `]` works after it as after a click in the
@@ -1064,6 +1124,105 @@ fn divider_layer(
                 .focusable()
                 .class(floem::views::LabelClass, |s| s.focus_none())
         })
+}
+
+/// A hidden run's bar over its row: how many of the file's changes it
+/// holds and where they are, from the first code column, muted as a hunk
+/// header is, and after it Go, to the step that has them, or Show, which
+/// puts back hunks no step has for as long as the step is on screen. In
+/// a split it starts past the base side's gutter, as a divider's header
+/// does.
+fn hidden_bar(
+    state: ReviewState,
+    row: usize,
+    hidden: doc::Hidden,
+    viewport: RwSignal<Rect>,
+    scroll_delta: RwSignal<Vec2>,
+    bars: Bars,
+) -> impl IntoView {
+    use crate::review::timeline::count_of;
+    let line_height = theme::code_line_height() as f64;
+    let (label, button) = match hidden.label {
+        doc::HiddenLabel::Elsewhere { step, changes } => (
+            format!(
+                "{} in step {}",
+                count_of(changes, "change", "changes"),
+                step + 1
+            ),
+            "Go",
+        ),
+        doc::HiddenLabel::Unwalked { changes } => (
+            format!(
+                "{} not in the walkthrough",
+                count_of(changes, "change", "changes")
+            ),
+            "Show",
+        ),
+    };
+    let act = move || match hidden.label {
+        doc::HiddenLabel::Elsewhere { step, .. } => {
+            let id = state.walkthrough.with_untracked(|walk| {
+                walk.as_ref()
+                    .and_then(|walk| walk.steps.get(step))
+                    .map(|s| s.id.clone())
+            });
+            if id.is_some() {
+                state.go_to_step(id);
+            }
+        }
+        doc::HiddenLabel::Unwalked { .. } => state
+            .walk_shown
+            .update(|shown| shown.extend(hidden.hunks.0..=hidden.hunks.1)),
+    };
+    let header = Stack::horizontal((
+        Label::derived(move || label.clone()).style(|s| {
+            s.selectable(false)
+                .min_width(0.0)
+                .font_family(theme::CODE_FONT_STACK.to_string())
+                .font_size(theme::code_font_size())
+                .color(theme::diff_divider_fg())
+                .text_ellipsis()
+        }),
+        Label::new(button)
+            .debug_name(format!("hidden {}", button.to_lowercase()))
+            .on_event_stop(el::Click, move |_, _| act())
+            .style(|s| {
+                clickable(s)
+                    .selectable(false)
+                    .flex_shrink(0.0_f32)
+                    .font_size(theme::TEXT_BADGE)
+                    .font_weight(theme::weight_emphasis())
+                    .color(theme::accent())
+                    .padding_horiz(6.0)
+                    .border_radius(3.0)
+                    .hover(|s| s.background(theme::badge_bg()))
+            }),
+    ))
+    .debug_name("hidden run")
+    .style(|s| {
+        s.flex_grow(1.0_f32)
+            .min_width(0.0)
+            .height_full()
+            .items_center()
+            .gap(8.0)
+            .padding_horiz(theme::CODE_GUTTER_GAP)
+            .pointer_events_auto()
+    });
+    let left = match bars {
+        Bars::Editor => 0.0,
+        Bars::Split { .. } => state
+            .active_file()
+            .map(|file| gutter::width_of(&file))
+            .unwrap_or_default(),
+    };
+    passes_wheel(header, viewport, scroll_delta, None).style(move |s| {
+        let top = row as f64 * line_height - viewport.get().y0;
+        s.absolute()
+            .inset_top(top)
+            .inset_left(left)
+            .inset_right(0.0)
+            .height(line_height)
+    })
 }
 
 /// One divider's bar over its rows. The header is the part that takes the
@@ -1727,7 +1886,7 @@ fn split_view(
     );
     wire_place(
         state,
-        file.path.clone(),
+        place_key(state, &file.path),
         right_doc,
         right_viewport,
         right_scroll_to,
@@ -1814,7 +1973,7 @@ fn split_view(
             right_delta,
         ),
         // Caught on the way down, before the left's own scroll takes it.
-        Container::new(over_tints(left, left_doc, left_viewport))
+        Container::new(over_tints(state, left, left_doc, left_viewport))
             .on_event_with_config(
                 el::PointerWheel,
                 floem::context::EventCallbackConfig {
@@ -1850,7 +2009,7 @@ fn split_view(
             right_viewport,
             right_delta,
         ),
-        over_tints(right, right_doc, right_viewport),
+        over_tints(state, right, right_doc, right_viewport),
     ))
     .style(|s| {
         s.flex_basis(0.0)
@@ -2207,25 +2366,75 @@ fn wire_highlights(
     });
 }
 
+/// Whose place an editor keeps: a file's on Code, a step's on
+/// Walkthrough, where two steps on one file are each read from where
+/// they were left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PlaceKey {
+    File(String),
+    Step(String),
+}
+
+/// The place an editor of `path` keeps, as the pane is when it is built.
+fn place_key(state: ReviewState, path: &str) -> PlaceKey {
+    Effect::untrack(|| {
+        if state.tab.get() == ItemTab::Walkthrough {
+            if let Some(step) = state.shown_step().filter(|s| s.path == path) {
+                return PlaceKey::Step(step.id);
+            }
+        }
+        PlaceKey::File(path.to_string())
+    })
+}
+
 /// Puts the reader back where they were in the file as its editor is
 /// built, and keeps their place as the editor scrolls and the caret
 /// moves; see `FilePlace`. A jump waiting for this editor goes where it
-/// was asked to instead. The place is kept only while this editor is the
-/// one showing: an editor on its way out has no place to keep.
+/// was asked to instead. A step not read before opens at its first
+/// change. The place is kept only while this editor is the one showing:
+/// an editor on its way out has no place to keep.
 fn wire_place(
     state: ReviewState,
-    path: String,
+    key: PlaceKey,
     doc: RwSignal<Arc<Doc>>,
     viewport: RwSignal<Rect>,
     scroll_to: RwSignal<Option<Vec2>>,
     cursor: RwSignal<Cursor>,
     epoch: u64,
 ) {
-    let place = state
-        .file_places
-        .with_untracked(|places| places.get(&path).copied());
-    if let Some(place) = place.filter(|_| state.jump_to_line.get_untracked().is_none()) {
-        doc.with_untracked(|doc| restore_place(&place, doc, scroll_to, cursor));
+    let places = match key {
+        PlaceKey::File(_) => state.file_places,
+        PlaceKey::Step(_) => state.walk_places,
+    };
+    let id = match &key {
+        PlaceKey::File(id) | PlaceKey::Step(id) => id.clone(),
+    };
+    let place = places.with_untracked(|places| places.get(&id).copied());
+    let jumping = state.jump_to_line.get_untracked().is_some();
+    match place {
+        Some(place) if !jumping => {
+            doc.with_untracked(|doc| restore_place(&place, doc, scroll_to, cursor));
+        }
+        None if !jumping && matches!(key, PlaceKey::Step(_)) => {
+            let first = doc.with_untracked(|doc| {
+                (0..doc.len()).find(|&row| {
+                    matches!(
+                        doc.rows[row],
+                        DocRow::Line { tint, .. } if tint != Tint::Plain
+                    )
+                })
+            });
+            if let Some(row) = first {
+                let offset = doc.with_untracked(|d| d.offset_of_row(row));
+                cursor.update(|c| c.set_offset(offset, CursorAffinity::Backward, false, false));
+                let line_height = theme::code_line_height() as f64;
+                scroll_to.set(Some(Vec2::new(
+                    0.0,
+                    row.saturating_sub(4) as f64 * line_height,
+                )));
+            }
+        }
+        _ => {}
     }
     Effect::new(move |_| {
         let viewport = viewport.get();
@@ -2234,8 +2443,8 @@ fn wire_place(
             return;
         }
         let place = doc.with(|doc| place_of(doc, viewport, caret));
-        state.file_places.update(|places| {
-            places.insert(path.clone(), place);
+        places.update(|places| {
+            places.insert(id.clone(), place);
         });
     });
 }

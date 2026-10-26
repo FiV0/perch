@@ -61,6 +61,7 @@ mod search;
 mod settings;
 mod star;
 pub(crate) mod update;
+mod walkthrough;
 mod windows;
 
 /// How many avatar downloads may be in flight at once.
@@ -284,6 +285,19 @@ pub enum Command {
         effort: perch_agent::Effort,
     },
     StopPullRequestDescription {
+        item_id: String,
+    },
+    /// Have an agent write the item's walkthrough of its branch, or, with
+    /// `rewrite`, write again the steps a push changed of the one it has,
+    /// reading the worktree and changing nothing. `WalkthroughProgress`
+    /// as it goes, then `WalkthroughWritten`, `WalkthroughFailed` or
+    /// `WalkthroughStopped`.
+    WriteWalkthrough {
+        item_id: String,
+        choice: crate::review::model::AgentChoice,
+        rewrite: bool,
+    },
+    StopWalkthrough {
         item_id: String,
     },
     /// Submit a final review of the exact pull request head the reader saw,
@@ -1482,6 +1496,34 @@ pub enum Event {
     PullRequestDescription {
         item_id: String,
         outcome: DescriptionOutcome,
+    },
+    /// The item's walkthrough as kept, sent as the item opens; `None` when
+    /// it has none.
+    Walkthrough {
+        item_id: String,
+        walkthrough: Option<Arc<perch_github::Walkthrough>>,
+    },
+    /// Where a walkthrough run has got to: the run as the pane draws it,
+    /// never stored, and for a Rewrite how many steps it writes again.
+    WalkthroughProgress {
+        item_id: String,
+        run: Box<perch_github::RunRecord>,
+        rewriting: Option<usize>,
+    },
+    /// A walkthrough that passed the check, kept in place of the item's
+    /// last.
+    WalkthroughWritten {
+        item_id: String,
+        walkthrough: Arc<perch_github::Walkthrough>,
+    },
+    /// A walkthrough run that left nothing, and why, in the agent's words
+    /// or Perch's.
+    WalkthroughFailed {
+        item_id: String,
+        message: String,
+    },
+    WalkthroughStopped {
+        item_id: String,
     },
     /// The branches `repo` can start new work from, the base first, or why
     /// they could not be listed.
@@ -3543,6 +3585,25 @@ impl Backend {
 
     pub fn stop_pull_request_description(&self, item_id: &str) {
         let _ = self.commands.send(Command::StopPullRequestDescription {
+            item_id: item_id.to_string(),
+        });
+    }
+
+    pub fn write_walkthrough(
+        &self,
+        item_id: &str,
+        choice: crate::review::model::AgentChoice,
+        rewrite: bool,
+    ) {
+        let _ = self.commands.send(Command::WriteWalkthrough {
+            item_id: item_id.to_string(),
+            choice,
+            rewrite,
+        });
+    }
+
+    pub fn stop_walkthrough(&self, item_id: &str) {
+        let _ = self.commands.send(Command::StopWalkthrough {
             item_id: item_id.to_string(),
         });
     }
@@ -5719,6 +5780,19 @@ async fn command_loop(ctx: Ctx, mut commands: UnboundedReceiver<connections::Inb
             }
             Command::StopPullRequestDescription { item_id } => {
                 open_pull::stop_describing(&item_id);
+            }
+            Command::WriteWalkthrough {
+                item_id,
+                choice,
+                rewrite,
+            } => {
+                let ctx = ctx.clone();
+                tokio::spawn(
+                    async move { walkthrough::write(&ctx, &item_id, choice, rewrite).await },
+                );
+            }
+            Command::StopWalkthrough { item_id } => {
+                walkthrough::stop(&item_id);
             }
             Command::SubmitPullRequestReview {
                 attempt_id,
@@ -12381,8 +12455,9 @@ async fn finish_open(
     }
 
     // What was viewed and revealed is small and local; it goes straight
-    // away.
+    // away, and so does the walkthrough.
     send_viewed(ctx, &item.id, true);
+    walkthrough::send_kept(ctx, &item.id);
 
     // Following the threads is a git call or three per moved one; the log and the
     // status are two more. Off the open, on their own tasks.

@@ -9250,10 +9250,7 @@ mod tests {
         let path = dir.path().join("perch.db");
         {
             let cache = Cache::open(&path, None).unwrap();
-            cache
-                .conn
-                .execute_batch("DROP TABLE walkthroughs")
-                .unwrap();
+            cache.conn.execute_batch("DROP TABLE walkthroughs").unwrap();
             cache.set_meta("schema_version", "48").unwrap();
         }
         let (cache, outcome) = Cache::open_with_outcome(&path, None).unwrap();

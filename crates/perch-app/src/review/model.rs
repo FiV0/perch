@@ -36,13 +36,15 @@ pub enum Paging {
     End,
 }
 
-/// What the item view shows: Conversation, or Code, the open file and
-/// the tabs over it. The two are the switch in the bar; Conversation
-/// cannot be closed.
+/// What the item view shows: Conversation; Walkthrough, an agent's walk
+/// through the branch a step at a time; or Code, the open file and the
+/// tabs over it. The three are the switch in the bar; Conversation cannot
+/// be closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ItemTab {
     #[default]
     Conversation,
+    Walkthrough,
     Code,
 }
 
@@ -53,6 +55,24 @@ pub enum ReviewPopoverTab {
     #[default]
     YourReview,
     Agents,
+}
+
+/// A walkthrough run under way on the open item, as the pane draws it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WalkRun {
+    /// The run as the backend folded it from the agent's events: never
+    /// stored, and not in the Agents dropdown.
+    pub run: perch_core::RunRecord,
+    /// For a Rewrite, how many steps it writes again.
+    pub rewriting: Option<usize>,
+}
+
+/// How the last walkthrough run ended when it left nothing, said until
+/// the next press.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WalkNote {
+    Stopped,
+    Failed(String),
 }
 
 /// An item's pane as it was left: which of Conversation and Code was
@@ -68,6 +88,8 @@ pub struct Pane {
     conversation_scroll: f64,
     file_places: HashMap<String, FilePlace>,
     code_seen: bool,
+    walk_step: Option<String>,
+    walk_places: HashMap<String, FilePlace>,
 }
 
 impl Default for Pane {
@@ -80,6 +102,8 @@ impl Default for Pane {
             conversation_scroll: 0.0,
             file_places: HashMap::new(),
             code_seen: false,
+            walk_step: None,
+            walk_places: HashMap::new(),
         }
     }
 }
@@ -438,11 +462,12 @@ pub struct Place {
     pub spot: Spot,
 }
 
-/// Where on an item: Conversation, Code with no file open, or a head
-/// line of a file.
+/// Where on an item: Conversation, a step of its walkthrough, Code with no
+/// file open, or a head line of a file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spot {
     Conversation,
+    Step { id: Option<String> },
     Code,
     Line {
         path: String,
@@ -1277,6 +1302,26 @@ pub struct ReviewState {
     /// The tree asked for by the item's first visit to Code, taken by the
     /// editor pane, which holds the backend handle to save it as open.
     pub tree_wanted: RwSignal<bool>,
+    /// The open item's walkthrough, as kept. `None` before one is written.
+    pub walkthrough: RwSignal<Option<Arc<perch_github::Walkthrough>>>,
+    /// A walkthrough run under way on the open item.
+    pub walk_run: RwSignal<Option<WalkRun>>,
+    /// Why the last walkthrough run left nothing, until the next press.
+    pub walk_note: RwSignal<Option<WalkNote>>,
+    /// The step on screen, by id; `None` for the first.
+    pub walk_step: RwSignal<Option<String>>,
+    /// Show whole, for the step on screen: its file's whole diff, folded
+    /// as Code folds it, until the step is left.
+    pub walk_whole: RwSignal<bool>,
+    /// The hunks no step has that Show put back, for the step on screen,
+    /// by number.
+    pub walk_shown: RwSignal<std::collections::BTreeSet<usize>>,
+    /// Where the reader was in each step's diff, by step id, kept as
+    /// `file_places` is for Code's files.
+    pub walk_places: RwSignal<HashMap<String, FilePlace>>,
+    /// A head line of the file on screen lit for a moment, after a link
+    /// in a step's summary went to it.
+    pub flash_line: RwSignal<Option<usize>>,
     /// A run to bring into view once it and its item are here: a
     /// question's thread on Conversation, or a reviewer's review open in
     /// the Review popover. See `ui::agents::reveal`.
@@ -1969,6 +2014,14 @@ impl ReviewState {
             refreshing: RwSignal::new(false),
             code_seen: RwSignal::new(false),
             tree_wanted: RwSignal::new(false),
+            walkthrough: RwSignal::new(None),
+            walk_run: RwSignal::new(None),
+            walk_note: RwSignal::new(None),
+            walk_step: RwSignal::new(None),
+            walk_whole: RwSignal::new(false),
+            walk_shown: RwSignal::new(std::collections::BTreeSet::new()),
+            walk_places: RwSignal::new(HashMap::new()),
+            flash_line: RwSignal::new(None),
             pending_run_reveal: RwSignal::new(None),
             conversation_scroll: RwSignal::new(0.0),
             file_places: RwSignal::new(HashMap::new()),
@@ -2272,6 +2325,13 @@ impl ReviewState {
         self.issue_draft_error.set(None);
         self.issue_draft_offer.set(None);
         self.viewed.set(Arc::new(std::collections::HashSet::new()));
+        self.walkthrough.set(None);
+        self.walk_run.set(None);
+        self.walk_note.set(None);
+        self.walk_step.set(None);
+        self.walk_whole.set(false);
+        self.walk_shown.set(std::collections::BTreeSet::new());
+        self.walk_places.set(HashMap::new());
         // Only written when they change: the open editor rebuilds its
         // document on either, and it is about to go.
         if !self.whole.with_untracked(HashSet::is_empty) {
@@ -2470,6 +2530,12 @@ impl ReviewState {
                 .with(|i| i.as_ref().is_some_and(|i| i.checkout.is_some()))
     }
 
+    /// Whether the open item has a branch to walk through: files, and not
+    /// an issue's default branch, which has no change. Tracked.
+    pub fn has_branch(&self) -> bool {
+        self.has_files() && self.home.with(Option::is_none)
+    }
+
     /// Where the open item's files are on disk: its checkout, or the home
     /// an issue reads. Tracked.
     pub fn files_root(&self) -> Option<std::path::PathBuf> {
@@ -2497,6 +2563,8 @@ impl ReviewState {
             conversation_scroll: self.conversation_scroll.get_untracked(),
             file_places: self.file_places.get_untracked(),
             code_seen: self.code_seen.get_untracked(),
+            walk_step: self.walk_step.get_untracked(),
+            walk_places: self.walk_places.get_untracked(),
         };
         self.panes.update(|panes| {
             panes.insert(id, pane);
@@ -2536,6 +2604,8 @@ impl ReviewState {
             self.conversation_scroll.set(pane.conversation_scroll);
             self.file_places.set(pane.file_places);
             self.code_seen.set(pane.code_seen);
+            self.walk_step.set(pane.walk_step);
+            self.walk_places.set(pane.walk_places);
             self.tree_wanted.set(false);
             if !paths.is_empty() {
                 self.loading
@@ -2721,6 +2791,16 @@ impl ReviewState {
             // Written even when it is the phase already: the pane is built
             // on this write, and the item it was built for is another.
             self.phase.set(page.phase);
+        });
+    }
+
+    /// Have an item open on Walkthrough at step 1 the next time it opens,
+    /// as a toast saying its walkthrough is ready asks.
+    pub fn open_on_walkthrough(&self, id: &str) {
+        self.panes.update(|panes| {
+            let pane = panes.entry(id.to_string()).or_default();
+            pane.tab = ItemTab::Walkthrough;
+            pane.walk_step = None;
         });
     }
 
@@ -3339,6 +3419,9 @@ impl ReviewState {
             let item = self.item.with(|i| i.as_ref().map(|i| i.id.clone()));
             let spot = match self.tab.get() {
                 ItemTab::Conversation => Spot::Conversation,
+                ItemTab::Walkthrough => Spot::Step {
+                    id: self.walk_step.get(),
+                },
                 ItemTab::Code => match self.active.get() {
                     Some(path) => {
                         // The file's own caret first: `last_position` can
@@ -3611,6 +3694,12 @@ impl ReviewState {
                     self.tab.set(ItemTab::Conversation);
                 }
             }
+            Spot::Step { id } => {
+                self.go_to_step(id);
+                if self.tab.get_untracked() != ItemTab::Walkthrough {
+                    self.tab.set(ItemTab::Walkthrough);
+                }
+            }
             Spot::Code => {
                 if self.tab.get_untracked() != ItemTab::Code {
                     self.tab.set(ItemTab::Code);
@@ -3655,6 +3744,17 @@ impl ReviewState {
     /// leaves nothing. A line is gone to straight: Code with no file open
     /// does not open its first change on the way.
     pub fn go_to_file(&self, path: &str, at: Option<(usize, usize)>) {
+        // A line the step on screen shows stays on Walkthrough: its diff
+        // goes there, the caret on it, and the line is lit for a moment.
+        if let Some((line, column)) = at.filter(|&(line, _)| {
+            self.tab.get_untracked() == ItemTab::Walkthrough
+                && crate::review::walkthrough::shows_line(*self, path, line)
+        }) {
+            self.jump_caret.set(Some((line, column)));
+            self.jump_to_line.set(Some(line));
+            self.flash(line);
+            return;
+        }
         match at {
             Some((line, column)) => {
                 self.navigate_to(path, line, column);
@@ -3676,6 +3776,17 @@ impl ReviewState {
                 self.pending_open.set(Some(path.to_string()));
             }
         }
+    }
+
+    /// Light a head line of the file on screen for a moment.
+    pub fn flash(&self, line: usize) {
+        self.flash_line.set(Some(line));
+        let state = *self;
+        floem::action::exec_after(std::time::Duration::from_millis(900), move |_| {
+            if state.flash_line.try_get_untracked() == Some(Some(line)) {
+                state.flash_line.set(None);
+            }
+        });
     }
 
     /// The SHAs, in full, of the commits the review knows: the pull
@@ -4023,9 +4134,56 @@ impl ReviewState {
         self.files.with(|m| m.get(path).cloned())
     }
 
+    /// The file on screen: the step's on Walkthrough, Code's active one
+    /// anywhere else. Tracked.
     pub fn active_file(&self) -> Option<Arc<LoadedFile>> {
-        let path = self.active.get()?;
+        let path = self.shown_path()?;
         self.file(&path)
+    }
+
+    /// The path of the file on screen: the step's on Walkthrough, which
+    /// adds no tab and leaves Code's active file as it was, and Code's
+    /// active one anywhere else. Tracked.
+    pub fn shown_path(&self) -> Option<String> {
+        match self.tab.get() {
+            ItemTab::Walkthrough => self.shown_step().map(|step| step.path),
+            _ => self.active.get(),
+        }
+    }
+
+    /// The step on screen: the one `walk_step` names, or the first, when
+    /// the item has a walkthrough. Tracked.
+    pub fn shown_step(&self) -> Option<perch_github::WalkStep> {
+        let id = self.walk_step.get();
+        self.walkthrough.with(|walk| {
+            let walk = walk.as_ref()?;
+            id.as_deref()
+                .and_then(|id| walk.step(id))
+                .or_else(|| walk.steps.first())
+                .cloned()
+        })
+    }
+
+    /// Show a step, by id, or the first: what it showed of its own goes,
+    /// Show whole and the hunks Show put back, and its diff is built
+    /// again where it was left, or at its first change. Going from step to
+    /// step is not a place for Back.
+    pub fn go_to_step(&self, id: Option<String>) {
+        if self.walk_step.get_untracked() == id {
+            return;
+        }
+        floem::reactive::Effect::batch(|| {
+            self.walk_step.set(id);
+            if self.walk_whole.get_untracked() {
+                self.walk_whole.set(false);
+            }
+            if !self.walk_shown.with_untracked(|s| s.is_empty()) {
+                self.walk_shown.set(std::collections::BTreeSet::new());
+            }
+            if self.tab.get_untracked() == ItemTab::Walkthrough {
+                self.editor_epoch.update(|e| *e += 1);
+            }
+        });
     }
 
     /// Whether the file at `path` is shown as its markup rather than
@@ -4069,7 +4227,7 @@ impl ReviewState {
 
     /// Flip the active file between its picture and its markup.
     pub fn toggle_source(&self) {
-        let Some(path) = self.active.get_untracked() else {
+        let Some(path) = floem::reactive::Effect::untrack(|| self.shown_path()) else {
             return;
         };
         self.as_source.update(|paths| {
@@ -4109,10 +4267,26 @@ impl ReviewState {
     /// opening the file: the file is the active one, asked for, and not
     /// here. One that failed is not loading.
     pub fn still_opening(&self, path: &str, epoch: u64) -> bool {
-        self.editor_epoch.try_get_untracked() == Some(epoch)
-            && self
+        let shown_matches = match self.tab.try_get_untracked() {
+            Some(ItemTab::Walkthrough) => {
+                let id = self.walk_step.try_get_untracked().flatten();
+                self.walkthrough.try_with_untracked(|walk| {
+                    walk.and_then(|walk| walk.as_ref())
+                        .and_then(|walk| {
+                            id.as_deref()
+                                .and_then(|id| walk.step(id))
+                                .or_else(|| walk.steps.first())
+                        })
+                        .is_some_and(|step| step.path == path)
+                })
+            }
+            Some(_) => self
                 .active
-                .try_with_untracked(|a| a.is_some_and(|a| a.as_deref() == Some(path)))
+                .try_with_untracked(|a| a.is_some_and(|a| a.as_deref() == Some(path))),
+            None => false,
+        };
+        self.editor_epoch.try_get_untracked() == Some(epoch)
+            && shown_matches
             && self
                 .loading
                 .try_with_untracked(|l| l.is_some_and(|l| l.contains(path)))
@@ -4376,7 +4550,7 @@ impl ReviewState {
         self.files.update(|m| {
             m.insert(path.to_string(), file);
         });
-        if !in_place && self.active.with(|a| a.as_deref() == Some(path)) {
+        if !in_place && self.shown_path().as_deref() == Some(path) {
             self.editor_epoch.update(|e| *e += 1);
         }
     }
@@ -4491,6 +4665,11 @@ impl ReviewState {
         if let Some(active) = self.active.get() {
             paths.retain(|p| *p != active);
             paths.insert(0, active);
+        }
+        // The step's file, which no tab need have, first of all.
+        if let Some(shown) = self.shown_path() {
+            paths.retain(|p| *p != shown);
+            paths.insert(0, shown);
         }
         paths.retain(|p| wanted(p));
         self.loading.set(paths.iter().cloned().collect());

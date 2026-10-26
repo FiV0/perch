@@ -217,7 +217,7 @@ pub fn wire(state: ReviewState) {
             options,
             layout,
             epoch,
-            path: state.active.get(),
+            path: state.shown_path(),
             code: file.is_some(),
             loaded: file.as_ref().map_or(0, |f| Arc::as_ptr(f) as usize),
         };
@@ -262,6 +262,18 @@ pub fn wire(state: ReviewState) {
                 Err(error) => (Vec::new(), Some(error)),
             },
             _ => (Vec::new(), None),
+        };
+        // On Walkthrough, the step's diff: what a divider of the step's
+        // hides is not found.
+        let found = match &file {
+            Some(file) => {
+                let hidden = crate::review::walkthrough::hidden_in(state, file);
+                found
+                    .into_iter()
+                    .filter(|m| !hidden.iter().any(|h| h.holds(m.display)))
+                    .collect()
+            }
+            None => found,
         };
         let found = Arc::new(found);
 
@@ -594,7 +606,7 @@ fn go_to(state: ReviewState, m: Match) {
 /// page, it is there while it is up.
 pub fn bar(state: ReviewState, pane: Pane) -> impl IntoView {
     let shown = Memo::new(move |_| match pane {
-        Pane::Code => state.find_open.get() && state.active.with(Option::is_some) && !state.drawn(),
+        Pane::Code => state.find_open.get() && state.shown_path().is_some() && !state.drawn(),
         Pane::Conversation => state.conversation_find_open.get(),
     });
     dyn_container(

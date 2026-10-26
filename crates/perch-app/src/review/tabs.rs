@@ -100,9 +100,14 @@ pub fn tab_bar(app: AppState, state: ReviewState, backend: Rc<Backend>) -> impl 
     })
 }
 
-/// Whether the pane shows Code, rather than Conversation. Tracked.
+/// Whether the pane shows a file: Code, or a step on Walkthrough, rather
+/// than Conversation. Tracked.
 fn on_file(state: ReviewState) -> bool {
-    state.tab.get() == ItemTab::Code && state.has_files()
+    match state.tab.get() {
+        ItemTab::Code => state.has_files(),
+        ItemTab::Walkthrough => state.has_files() && state.shown_step().is_some(),
+        ItemTab::Conversation => false,
+    }
 }
 
 fn open_tabs(state: ReviewState, backend: Rc<Backend>) -> impl IntoView {
@@ -240,7 +245,7 @@ pub fn step_tab(state: ReviewState, backend: &Backend, forward: bool) -> bool {
                 .as_deref()
                 .and_then(|a| files.iter().position(|p| p == a))
         }),
-        ItemTab::Conversation => None,
+        ItemTab::Conversation | ItemTab::Walkthrough => None,
     };
     let next = match current {
         Some(i) if forward => (i + 1) % count,
@@ -354,8 +359,9 @@ fn close_button(on_close: impl Fn() + 'static) -> impl IntoView {
 /// caret is in or past a change, which of them it is at: `3 / 13`, the 3
 /// dark. Before the first it is the count alone. A file drawn as a
 /// picture has no lines on the screen to jump between, so it has none of
-/// this until it is shown as markup, and neither does Conversation.
-fn change_nav(state: ReviewState) -> impl IntoView {
+/// this until it is shown as markup, and neither does Conversation. On
+/// Walkthrough it is the file's, as the strip's other controls are.
+pub(crate) fn change_nav(state: ReviewState) -> impl IntoView {
     let count = move || {
         if !on_file(state) || state.drawn() {
             return 0;
@@ -430,7 +436,8 @@ fn change_position(state: ReviewState) -> usize {
 /// folded, so the jump reveals nothing; it goes the one way every jump
 /// goes so that there is one. Nothing for a file drawn as a picture: a
 /// jump left waiting would land in the next editor built, on some other
-/// file.
+/// file. On Walkthrough, the step's changes: those a divider of the
+/// step's hides are passed over.
 pub fn jump_to_change(state: ReviewState, forward: bool) {
     if state.drawn() {
         return;
@@ -439,10 +446,13 @@ pub fn jump_to_change(state: ReviewState, forward: bool) {
         return;
     };
     let from = state.cursor_line.get();
+    let hidden = crate::review::walkthrough::hidden_in(state, &file);
+    let shown = |start: &usize| !hidden.iter().any(|h| h.holds(*start));
+    let starts = file.buffer.change_starts.iter().copied().filter(shown);
     let target = if forward {
-        file.buffer.next_change(from)
+        starts.into_iter().find(|s| *s > from)
     } else {
-        file.buffer.previous_change(from)
+        starts.into_iter().rev().find(|s| *s < from)
     };
     if let Some(display_line) = target {
         state.cursor_line.set(display_line);
@@ -507,7 +517,7 @@ fn nav_button(state: ReviewState, forward: bool) -> impl IntoView {
 /// file's, for the app's life: a reader wants the markup of this SVG, not
 /// of SVGs. Preview is too. The drawer is the window's, and comes back at
 /// the next launch as the layout does.
-fn tiles(app: AppState, state: ReviewState, backend: Rc<Backend>) -> impl IntoView {
+pub(crate) fn tiles(app: AppState, state: ReviewState, backend: Rc<Backend>) -> impl IntoView {
     Stack::horizontal((
         Stack::horizontal((
             source_group(state),
@@ -614,8 +624,8 @@ fn preview_tile(state: ReviewState) -> impl IntoView {
 fn source_tile(state: ReviewState) -> impl IntoView {
     let shows_source = move || {
         state
-            .active
-            .with(|a| a.as_deref().is_some_and(|path| state.shows_source(path)))
+            .shown_path()
+            .is_some_and(|path| state.shows_source(&path))
     };
     tip_with(
         tile(SidebarIcon::Source, None, shows_source, move || {
@@ -684,14 +694,26 @@ pub fn view_menu(app: AppState, state: ReviewState) -> Menu {
             .accelerator_for(crate::keymap::Action::ToggleWrap)
             .toggle(move |wrap| set_wrap(app, state, wrap))
     });
+    // On Walkthrough the fold is the step's Show whole: the step's
+    // changes, or its file's whole diff, folded as Code folds it, until
+    // the step is left.
+    let walking = state.tab.get_untracked() == ItemTab::Walkthrough;
     if change {
-        let folded = state
-            .active
-            .with_untracked(|a| a.as_deref().is_none_or(|path| state.folded(path)));
+        let folded = if walking {
+            !state.walk_whole.get_untracked()
+        } else {
+            state
+                .active
+                .with_untracked(|a| a.as_deref().is_none_or(|path| state.folded(path)))
+        };
         menu = menu.item("Fold to changes", |i| {
-            i.icon(SidebarIcon::Fold)
-                .checked(folded)
-                .toggle(move |_| state.toggle_whole())
+            i.icon(SidebarIcon::Fold).checked(folded).toggle(move |_| {
+                if walking {
+                    state.walk_whole.update(|whole| *whole = !*whole);
+                } else {
+                    state.toggle_whole()
+                }
+            })
         });
     }
     menu
