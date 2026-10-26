@@ -4262,6 +4262,7 @@ mod tests {
             deletions: 0,
             binary: false,
             head_blob: Some(blob.into()),
+            base_blob: None,
         };
         let anchor = |path: &str, side: perch_core::Side, blob: &str| ReviewAnchor {
             snapshot_id: snapshot.id.clone(),

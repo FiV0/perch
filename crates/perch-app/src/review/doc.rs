@@ -162,6 +162,43 @@ pub enum DocRow {
     /// One of the rows reserved under a line for a card; `row` is which of
     /// the card's this is.
     Spacer { card: CardId, row: usize },
+    /// A run of the file's hunks a walkthrough's step does not show, with
+    /// the unchanged lines about them, hidden behind this row, by index
+    /// into the hidden runs the document was built with. A fold's divider
+    /// to everything but its own layer: no line, no expander.
+    Hidden { hidden: usize },
+}
+
+/// What a hidden run's divider says it stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HiddenLabel {
+    /// Hunks another step has: that step, by its index in the
+    /// walkthrough's steps, and how many hunks.
+    Elsewhere { step: usize, changes: usize },
+    /// Hunks no step has, and how many.
+    Unwalked { changes: usize },
+}
+
+/// A run of display lines a walkthrough's step hides behind one divider:
+/// one or more of the file's hunks that it does not show, and the
+/// unchanged lines between them and the hunks it does. Unlike a fold it
+/// has changes and ghosts in it, so it has no head lines to reveal by and
+/// no expanders; its divider says where the hunks are instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Hidden {
+    /// First and last display line hidden, inclusive.
+    pub first: usize,
+    pub last: usize,
+    /// The hunks it holds, numbered from 1 down the file, inclusive.
+    pub hunks: (usize, usize),
+    pub label: HiddenLabel,
+}
+
+impl Hidden {
+    /// Whether a display line is behind it.
+    pub fn holds(&self, display: usize) -> bool {
+        (self.first..=self.last).contains(&display)
+    }
 }
 
 /// The part of its line a row shows: `len` bytes from byte `from` of the
@@ -200,6 +237,8 @@ pub struct Doc {
     pub rows: Vec<DocRow>,
     /// The folds the document was built with, which a divider row indexes.
     pub folds: Vec<Run>,
+    /// The hidden runs it was built with, which a hidden row indexes.
+    pub hidden: Vec<Hidden>,
     /// The head line each row is, for the rows that are one. A ghost, a
     /// filler, a divider and a spacer are none.
     heads: Vec<Option<usize>>,
@@ -292,6 +331,14 @@ impl Doc {
         }
     }
 
+    /// The hidden run a hidden row stands for, if the row is one.
+    pub fn hidden_of(&self, row: usize) -> Option<Hidden> {
+        match self.rows.get(row)? {
+            DocRow::Hidden { hidden } => self.hidden.get(*hidden).copied(),
+            _ => None,
+        }
+    }
+
     /// The rows of the divider a row is one of: one, or two for a divider
     /// that opens both ways. `None` for a row that is no divider.
     pub fn divider_span(&self, row: usize) -> Option<std::ops::Range<usize>> {
@@ -325,6 +372,9 @@ impl Doc {
             (DocRow::Divider { run: a, expand: x }, DocRow::Divider { run: b, expand: y }) => {
                 x == y && self.folds.get(*a) == other.folds.get(*b)
             }
+            (DocRow::Hidden { hidden: a }, DocRow::Hidden { hidden: b }) => {
+                self.hidden.get(*a) == other.hidden.get(*b)
+            }
             (a, b) => a == b,
         }
     }
@@ -342,6 +392,10 @@ impl Doc {
             (DocRow::Divider { run: a, expand: x }, DocRow::Divider { run: b, expand: y }) => {
                 let hidden = |doc: &Doc, run: usize| doc.folds.get(run).map(|r| r.last - r.first);
                 x == y && hidden(self, *a) == hidden(other, *b)
+            }
+            (DocRow::Hidden { hidden: a }, DocRow::Hidden { hidden: b }) => {
+                let label = |doc: &Doc, i: usize| doc.hidden.get(i).map(|h| (h.label, h.hunks));
+                label(self, *a) == label(other, *b)
             }
             (a, b) => a == b,
         }
@@ -586,6 +640,7 @@ struct Builder {
     text: String,
     rows: Vec<DocRow>,
     folds: Vec<Run>,
+    hidden: Vec<Hidden>,
     heads: Vec<Option<usize>>,
     bases: Vec<Option<usize>>,
     starts: Vec<usize>,
@@ -593,11 +648,12 @@ struct Builder {
 }
 
 impl Builder {
-    fn with_capacity(rows: usize, folds: &[Run]) -> Self {
+    fn with_capacity(rows: usize, folds: &[Run], hidden: &[Hidden]) -> Self {
         Self {
             text: String::new(),
             rows: Vec::with_capacity(rows),
             folds: folds.to_vec(),
+            hidden: hidden.to_vec(),
             heads: Vec::with_capacity(rows),
             bases: Vec::with_capacity(rows),
             starts: Vec::with_capacity(rows),
@@ -769,6 +825,7 @@ impl Builder {
             text: self.text,
             rows: self.rows,
             folds: self.folds,
+            hidden: self.hidden,
             heads: self.heads,
             bases: self.bases,
             starts: self.starts,
@@ -818,13 +875,51 @@ fn display_of_heads(buffer: &DisplayBuffer) -> Vec<usize> {
 /// since its line is not shown. With `columns`, a line longer than that
 /// goes on rows of its own under it, before the cards under it.
 pub fn build(buffer: &DisplayBuffer, folds: &[Run], cards: &[Card], columns: Option<usize>) -> Doc {
+    build_hiding(buffer, folds, &[], cards, columns)
+}
+
+/// The folds less any a hidden run covers: a fold is between two hunks or
+/// at an end of the file, so it is either wholly in a hidden run, which
+/// takes the unchanged lines about the hunks it hides, or wholly out.
+fn folds_outside(folds: &[Run], hidden: &[Hidden]) -> Vec<Run> {
+    folds
+        .iter()
+        .filter(|run| {
+            !hidden
+                .iter()
+                .any(|h| run.first <= h.last && run.last >= h.first)
+        })
+        .copied()
+        .collect()
+}
+
+/// `build`, with the display lines of each run in `hidden` behind one row
+/// of its own, and the folds inside them gone. The hidden runs are in
+/// display lines, in order and apart.
+pub fn build_hiding(
+    buffer: &DisplayBuffer,
+    folds: &[Run],
+    hidden: &[Hidden],
+    cards: &[Card],
+    columns: Option<usize>,
+) -> Doc {
+    let folds = folds_outside(folds, hidden);
     let lines: Vec<&str> = buffer.text.lines().collect();
     let reserved: usize = cards.iter().map(|c| c.rows).sum();
-    let mut out = Builder::with_capacity(buffer.len() + reserved, folds);
+    let mut out = Builder::with_capacity(buffer.len() + reserved, &folds, hidden);
     let mut next_fold = 0;
+    let mut next_hidden = 0;
 
     let mut display = 0;
     while display < buffer.len() {
+        if let Some(run) = hidden.get(next_hidden).filter(|h| h.first == display) {
+            out.push(DocRow::Hidden {
+                hidden: next_hidden,
+            });
+            next_hidden += 1;
+            display = run.last + 1;
+            continue;
+        }
         if let Some(run) = folds.get(next_fold).filter(|r| r.first == display) {
             for &expand in run.expanders(buffer.len()) {
                 out.push(DocRow::Divider {
@@ -882,6 +977,25 @@ pub fn build_split(
     cards: &[Card],
     columns: Option<usize>,
 ) -> (Doc, Doc) {
+    build_split_hiding(alignment, base, buffer, folds, &[], cards, columns)
+}
+
+/// `build_split`, with each run in `hidden` behind one row on both sides,
+/// as `build_hiding` has it. A row of the alignment is behind a run when
+/// its head line is, or, for a removed line, its ghost is: a hidden run is
+/// whole hunks, and a removed line is in the hunk its ghost is.
+#[allow(clippy::too_many_arguments)]
+pub fn build_split_hiding(
+    alignment: &[(Option<usize>, Option<usize>)],
+    base: &str,
+    buffer: &DisplayBuffer,
+    folds: &[Run],
+    hidden: &[Hidden],
+    cards: &[Card],
+    columns: Option<usize>,
+) -> (Doc, Doc) {
+    let folds = folds_outside(folds, hidden);
+    let folds = folds.as_slice();
     let base_lines: Vec<&str> = base.lines().collect();
     let head_lines: Vec<&str> = buffer.text.lines().collect();
     let display_of_head = display_of_heads(buffer);
@@ -895,16 +1009,28 @@ pub fn build_split(
     }
 
     let reserved: usize = cards.iter().map(|c| c.rows).sum();
-    let mut left = Builder::with_capacity(alignment.len() + reserved, folds);
-    let mut right = Builder::with_capacity(alignment.len() + reserved, folds);
+    let mut left = Builder::with_capacity(alignment.len() + reserved, folds, hidden);
+    let mut right = Builder::with_capacity(alignment.len() + reserved, folds, hidden);
     let mut next_fold = 0;
     // The last display line of the fold being skipped, while one is.
     let mut skip_to: Option<usize> = None;
+    // Which hidden runs have their row already.
+    let mut placed = vec![false; hidden.len()];
 
     for &(base_line, head_line) in alignment {
         let base_line = base_line.and_then(|n| n.checked_sub(1));
         let head_line = head_line.and_then(|n| n.checked_sub(1));
         let display = head_line.and_then(|h| display_of_head.get(h).copied());
+
+        let at = display.or_else(|| base_line.and_then(|b| display_of_ghost.get(&b).copied()));
+        if let Some(index) = at.and_then(|at| hidden.iter().position(|h| h.holds(at))) {
+            if !placed[index] {
+                placed[index] = true;
+                left.push(DocRow::Hidden { hidden: index });
+                right.push(DocRow::Hidden { hidden: index });
+            }
+            continue;
+        }
 
         if let Some(display) = display {
             if skip_to.is_some_and(|last| display <= last) {
@@ -1127,7 +1253,29 @@ impl HunkRange {
 /// the file they run once with the new buffer and the old folds, before
 /// the doc is rebuilt and the folds catch up.
 pub fn hunks_below(buffer: &DisplayBuffer, folds: &[Run]) -> Vec<Option<HunkRange>> {
-    // The base and head lines before each display line, and past the last.
+    let before = lines_before(buffer);
+    folds
+        .iter()
+        .enumerate()
+        .map(|(i, run)| {
+            let start = run.last + 1;
+            if start >= buffer.len() {
+                return None;
+            }
+            let end = folds.get(i + 1).map_or(buffer.len(), |next| next.first);
+            if end > buffer.len() || start > end {
+                return None;
+            }
+            Some(HunkRange::between(&before, start, end))
+        })
+        .collect()
+}
+
+/// The base and head lines before each display line of a buffer, and past
+/// the last. Every ghost and every unchanged line is a line of the base,
+/// in order, and every line that is not a ghost is one of the head, so one
+/// pass counts both.
+pub fn lines_before(buffer: &DisplayBuffer) -> Vec<(usize, usize)> {
     let mut before = Vec::with_capacity(buffer.len() + 1);
     let (mut old, mut new) = (0, 0);
     before.push((old, new));
@@ -1145,27 +1293,21 @@ pub fn hunks_below(buffer: &DisplayBuffer, folds: &[Run]) -> Vec<Option<HunkRang
         }
         before.push((old, new));
     }
-    folds
-        .iter()
-        .enumerate()
-        .map(|(i, run)| {
-            let start = run.last + 1;
-            if start >= buffer.len() {
-                return None;
-            }
-            let end = folds.get(i + 1).map_or(buffer.len(), |next| next.first);
-            if end > buffer.len() || start > end {
-                return None;
-            }
-            let ((old_before, new_before), (old_end, new_end)) = (before[start], before[end]);
-            Some(HunkRange {
-                old_before,
-                old_count: old_end - old_before,
-                new_before,
-                new_count: new_end - new_before,
-            })
-        })
-        .collect()
+    before
+}
+
+impl HunkRange {
+    /// The hunk of display lines `start` up to `end`, exclusive, by the
+    /// counts `lines_before` gives.
+    pub fn between(before: &[(usize, usize)], start: usize, end: usize) -> Self {
+        let ((old_before, new_before), (old_end, new_end)) = (before[start], before[end]);
+        HunkRange {
+            old_before,
+            old_count: old_end - old_before,
+            new_before,
+            new_count: new_end - new_before,
+        }
+    }
 }
 
 /// What each divider's row says, by fold: the header of the hunk below

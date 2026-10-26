@@ -280,6 +280,10 @@ fn print_rows(file: &LoadedFile, doc: &Doc, side: Option<Side>, threads: &[Comme
                 }
                 continue;
             }
+            DocRow::Hidden { hidden } => {
+                println!("  hid  {:?}", doc.hidden.get(*hidden).map(|h| h.label));
+                continue;
+            }
             DocRow::Filler => {
                 println!();
                 continue;

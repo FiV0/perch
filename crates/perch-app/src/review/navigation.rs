@@ -1469,6 +1469,7 @@ pub(crate) mod tests {
             deletions: 1,
             binary: false,
             head_blob: Some(format!("blob-{path}")),
+            base_blob: None,
         };
         state.set_changed_files(Arc::new(vec![changed("src/a.rs"), changed("src/y.rs")]));
         state.close_tab("src/x.rs");

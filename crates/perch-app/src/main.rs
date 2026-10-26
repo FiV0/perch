@@ -22,6 +22,7 @@ mod swipes;
 mod theme;
 mod timefmt;
 mod ui;
+mod walkthrough;
 mod windows;
 
 // The engine's modules, at the paths the window has always named them by.

@@ -27034,6 +27034,7 @@ mod tests {
             deletions: 0,
             binary: false,
             head_blob: None,
+            base_blob: None,
         }
     }
 

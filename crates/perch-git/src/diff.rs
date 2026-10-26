@@ -56,6 +56,11 @@ pub struct ChangedFile {
     /// keyed by it, so a file is viewed by its content and not by which
     /// scope or commit showed it.
     pub head_blob: Option<String>,
+    /// The blob sha of the base side; `None` for an addition, or where
+    /// the list was put together without one. A walkthrough keys its
+    /// steps on both, so a step is changed when either side moved.
+    #[serde(default)]
+    pub base_blob: Option<String>,
 }
 
 /// What a deletion is marked viewed under, having no head blob. Not hex,
@@ -320,6 +325,7 @@ pub fn merge_file_lists(
                 deletions,
                 binary,
                 head_blob: None,
+                base_blob: None,
             }
         })
         .collect();
@@ -425,6 +431,7 @@ mod tests {
             deletions: 0,
             binary: false,
             head_blob: None,
+            base_blob: None,
         };
         assert_eq!(f.directory(), "crates/perch-app/src/");
         assert_eq!(f.file_name(), "main.rs");

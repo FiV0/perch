@@ -435,6 +435,7 @@ async fn add_untracked(
             deletions: 0,
             binary,
             head_blob: None,
+            base_blob: None,
         });
     }
     Ok(())
@@ -539,6 +540,9 @@ pub struct RawChange {
     /// The head side's blob. `None` where git printed the null sha: a
     /// deletion, or a working tree file it did not hash.
     pub head_blob: Option<String>,
+    /// The base side's blob. `None` where git printed the null sha: an
+    /// addition.
+    pub base_blob: Option<String>,
     /// Whether the head side is a regular file, as opposed to a submodule
     /// or a symlink, which have no blob worth keying Viewed on.
     pub regular: bool,
@@ -554,7 +558,7 @@ pub fn parse_raw(raw: &str) -> Vec<RawChange> {
 
     while let Some(record) = fields.next() {
         let mut parts = record.strip_prefix(':').unwrap_or(record).split(' ');
-        let (_, Some(new_mode), _, Some(new_sha), Some(code)) = (
+        let (_, Some(new_mode), Some(old_sha), Some(new_sha), Some(code)) = (
             parts.next(),
             parts.next(),
             parts.next(),
@@ -572,6 +576,7 @@ pub fn parse_raw(raw: &str) -> Vec<RawChange> {
         };
 
         let head_blob = (!new_sha.bytes().all(|b| b == b'0')).then(|| new_sha.to_string());
+        let base_blob = (!old_sha.bytes().all(|b| b == b'0')).then(|| old_sha.to_string());
         match status {
             ChangeStatus::Renamed | ChangeStatus::Copied => {
                 let Some(second) = fields.next() else { break };
@@ -580,6 +585,7 @@ pub fn parse_raw(raw: &str) -> Vec<RawChange> {
                     path: second.to_string(),
                     old_path: Some(first.to_string()),
                     head_blob,
+                    base_blob,
                     regular,
                 });
             }
@@ -588,6 +594,7 @@ pub fn parse_raw(raw: &str) -> Vec<RawChange> {
                 path: first.to_string(),
                 old_path: None,
                 head_blob,
+                base_blob,
                 regular,
             }),
         }
@@ -616,6 +623,7 @@ fn assemble(raw: Vec<RawChange>, numstat: Vec<(u32, u32, bool, String)>) -> Vec<
                 deletions,
                 binary,
                 head_blob: change.head_blob,
+                base_blob: change.base_blob,
             }
         })
         .collect();
@@ -908,7 +916,7 @@ c9e2a71baf7e8791602f0b113820970ff4b49134\0first\0A body line.\n\nSecond paragrap
     }
 
     #[test]
-    fn raw_records_carry_status_paths_and_the_head_blob() {
+    fn raw_records_carry_status_paths_and_both_blobs() {
         let raw = ":100644 100644 4cb29ea38f70d7c61b2a3a25b02e3bdf44905402 6addb9b7c753aa12cdc6c0f22d7c7fe4b43ec8eb M\0a.txt\0\
 :100644 100644 61780798228d17af2d34fce4cfbdf35556832472 61780798228d17af2d34fce4cfbdf35556832472 R100\0b.txt\0c.txt\0\
 :100644 000000 286c5f5776916d7d7d5849988ca9d83e722cf9c2 0000000000000000000000000000000000000000 D\0gone.txt\0\
@@ -922,6 +930,7 @@ c9e2a71baf7e8791602f0b113820970ff4b49134\0first\0A body line.\n\nSecond paragrap
                     path: "a.txt".into(),
                     old_path: None,
                     head_blob: Some("6addb9b7c753aa12cdc6c0f22d7c7fe4b43ec8eb".into()),
+                    base_blob: Some("4cb29ea38f70d7c61b2a3a25b02e3bdf44905402".into()),
                     regular: true,
                 },
                 RawChange {
@@ -929,6 +938,7 @@ c9e2a71baf7e8791602f0b113820970ff4b49134\0first\0A body line.\n\nSecond paragrap
                     path: "c.txt".into(),
                     old_path: Some("b.txt".into()),
                     head_blob: Some("61780798228d17af2d34fce4cfbdf35556832472".into()),
+                    base_blob: Some("61780798228d17af2d34fce4cfbdf35556832472".into()),
                     regular: true,
                 },
                 RawChange {
@@ -936,6 +946,7 @@ c9e2a71baf7e8791602f0b113820970ff4b49134\0first\0A body line.\n\nSecond paragrap
                     path: "gone.txt".into(),
                     old_path: None,
                     head_blob: None,
+                    base_blob: Some("286c5f5776916d7d7d5849988ca9d83e722cf9c2".into()),
                     regular: true,
                 },
                 RawChange {
@@ -943,6 +954,7 @@ c9e2a71baf7e8791602f0b113820970ff4b49134\0first\0A body line.\n\nSecond paragrap
                     path: "new.txt".into(),
                     old_path: None,
                     head_blob: Some("3e757656cf36eca53338e520d134963a44f793f8".into()),
+                    base_blob: None,
                     regular: true,
                 },
             ]
@@ -967,6 +979,7 @@ c9e2a71baf7e8791602f0b113820970ff4b49134\0first\0A body line.\n\nSecond paragrap
                 path: "b.rs".into(),
                 old_path: None,
                 head_blob: Some("bb".into()),
+                base_blob: Some("b0".into()),
                 regular: true,
             },
             RawChange {
@@ -974,6 +987,7 @@ c9e2a71baf7e8791602f0b113820970ff4b49134\0first\0A body line.\n\nSecond paragrap
                 path: "a.rs".into(),
                 old_path: None,
                 head_blob: Some("aa".into()),
+                base_blob: None,
                 regular: true,
             },
         ];
@@ -988,6 +1002,8 @@ c9e2a71baf7e8791602f0b113820970ff4b49134\0first\0A body line.\n\nSecond paragrap
         assert_eq!(files[1].path, "b.rs");
         assert_eq!(files[1].deletions, 2);
         assert_eq!(files[1].head_blob.as_deref(), Some("bb"));
+        assert_eq!(files[0].base_blob, None);
+        assert_eq!(files[1].base_blob.as_deref(), Some("b0"));
     }
 
     #[test]

@@ -8211,6 +8211,7 @@ mod tests {
             deletions: 1,
             binary: false,
             head_blob: Some(blob.into()),
+            base_blob: None,
         };
         let ready =
             |scope_gen, scope, files: Vec<perch_git::ChangedFile>, reread_all| Event::ScopeReady {
@@ -8326,6 +8327,7 @@ mod tests {
             deletions: 0,
             binary: false,
             head_blob: Some("current".into()),
+            base_blob: None,
         }]);
 
         app.apply_with_review(
@@ -9721,6 +9723,7 @@ mod tests {
                 deletions: 0,
                 binary: false,
                 head_blob: Some("current".into()),
+                base_blob: None,
             }]));
 
         let event = |item_id: &str, group_id: &str, request_id: u64, path: &str| {
@@ -9737,6 +9740,7 @@ mod tests {
                     deletions: 0,
                     binary: false,
                     head_blob: Some("historical".into()),
+                    base_blob: None,
                 }]),
                 tree: Arc::new(vec![perch_git::TreeEntry::new(path, false)]),
                 findings: Arc::new(Vec::new()),
@@ -9903,6 +9907,7 @@ mod tests {
                 deletions: 0,
                 binary: false,
                 head_blob: Some("current".into()),
+                base_blob: None,
             }]));
         review.set_comment_threads(Arc::new(vec![perch_core::CommentThread {
             id: "current-thread".into(),
@@ -9942,6 +9947,7 @@ mod tests {
                     deletions: 0,
                     binary: false,
                     head_blob: Some("a".into()),
+                    base_blob: None,
                 }]),
                 tree: Arc::new(vec![perch_git::TreeEntry::new("src/group-a.rs", false)]),
                 findings: Arc::new(Vec::new()),

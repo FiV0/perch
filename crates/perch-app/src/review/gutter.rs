@@ -437,7 +437,7 @@ fn other_row(
 ) -> AnyView {
     match entry {
         DocRow::Divider { expand, .. } if controls => expander(state, file, doc, row, expand),
-        DocRow::Divider { .. } => Empty::new()
+        DocRow::Divider { .. } | DocRow::Hidden { .. } => Empty::new()
             .style(|s| {
                 s.width_full()
                     .height(theme::code_line_height() as f64)

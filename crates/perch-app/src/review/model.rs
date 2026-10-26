@@ -6064,6 +6064,7 @@ mod tests {
             deletions: 1,
             binary: false,
             head_blob: blob.map(String::from),
+            base_blob: None,
         }
     }
 
@@ -7720,6 +7721,7 @@ mod tests {
                 deletions: 0,
                 binary: false,
                 head_blob: None,
+                base_blob: None,
             }]));
         state.show_tab(ItemTab::Code);
         assert_eq!(state.tab.get(), ItemTab::Code);

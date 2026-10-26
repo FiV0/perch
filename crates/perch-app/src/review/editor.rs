@@ -906,7 +906,7 @@ pub(crate) fn row_tint(row: &DocRow) -> Option<Color> {
             Tint::Deleted => Some(theme::diff_deleted_bg()),
         },
         DocRow::Filler => Some(theme::diff_filler_bg()),
-        DocRow::Divider { .. } => Some(theme::diff_divider_bg()),
+        DocRow::Divider { .. } | DocRow::Hidden { .. } => Some(theme::diff_divider_bg()),
         DocRow::Spacer { .. } => None,
     }
 }

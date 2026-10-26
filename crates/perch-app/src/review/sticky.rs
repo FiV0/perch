@@ -302,7 +302,12 @@ pub(crate) fn layer(
                             d.row_of_head(line)
                         }
                     },
-                    |row| matches!(d.rows.get(row), Some(DocRow::Divider { .. })),
+                    |row| {
+                        matches!(
+                            d.rows.get(row),
+                            Some(DocRow::Divider { .. } | DocRow::Hidden { .. })
+                        )
+                    },
                 );
                 // A block ends on the last row of its last line, which is
                 // not the line's row when it wraps.

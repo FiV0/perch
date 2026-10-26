@@ -2916,6 +2916,7 @@ mod tests {
                 deletions: 1,
                 binary: false,
                 head_blob: None,
+                base_blob: None,
             }]));
         harness.rebuild();
         harness.paint();

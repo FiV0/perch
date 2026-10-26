@@ -1544,6 +1544,7 @@ mod tests {
             deletions: 1,
             binary: false,
             head_blob: (status != ChangeStatus::Deleted).then(|| format!("blob-{path}")),
+            base_blob: None,
         }
     }
 
@@ -2074,6 +2075,7 @@ mod window {
                 deletions: 1,
                 binary: false,
                 head_blob: Some("blob-x".into()),
+                base_blob: None,
             },
             ChangedFile {
                 path: "src/gone.rs".into(),
@@ -2083,6 +2085,7 @@ mod window {
                 deletions: 3,
                 binary: false,
                 head_blob: None,
+                base_blob: None,
             },
         ]));
         state.open_tab("src/x.rs");

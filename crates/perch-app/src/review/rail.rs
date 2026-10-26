@@ -651,6 +651,7 @@ mod tests {
             deletions: 1,
             binary: false,
             head_blob: blob.map(String::from),
+            base_blob: None,
         }
     }
 
