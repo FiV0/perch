@@ -22,7 +22,7 @@ use perch_core::items::{Checkout as ItemCheckout, Item, Subject, SubjectKind};
 use perch_core::model::Thread;
 use perch_core::reactions::Reactions;
 use perch_core::workflow_runs::Checks;
-use perch_core::RepoKey;
+use perch_core::{RepoKey, WalkFile, WalkStep, Walkthrough};
 
 mod history_store;
 mod item_changes;
@@ -84,7 +84,8 @@ pub fn notifications_cursor_key(forge_id: &str) -> String {
 /// its rows their handles again. It also moves each kept issue's `node_id`
 /// into its `handle`, which is all an issue keeps to act on it by.
 /// Version 48 keeps notification pins across the forge's replaceable snapshots.
-pub const SCHEMA_VERSION: u32 = 48;
+/// Version 49 keeps each item's walkthrough.
+pub const SCHEMA_VERSION: u32 = 49;
 
 const NOTIFICATION_PIN_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS notification_pins (
@@ -257,6 +258,22 @@ CREATE TABLE IF NOT EXISTS repo_lsp_trust (
     repo    TEXT NOT NULL COLLATE NOCASE,
     server  TEXT NOT NULL,
     PRIMARY KEY (repo, server)
+);
+"#;
+
+/// An item's walkthrough: one row, replaced by the next, with the files
+/// and the steps as JSON.
+const WALKTHROUGH_SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS walkthroughs (
+    item_id     TEXT PRIMARY KEY,
+    base        TEXT NOT NULL,
+    head        TEXT NOT NULL,
+    backend     TEXT NOT NULL,
+    model       TEXT NOT NULL,
+    effort      TEXT NOT NULL,
+    written_at  TEXT NOT NULL,
+    files       TEXT NOT NULL,
+    steps       TEXT NOT NULL
 );
 "#;
 
@@ -634,6 +651,7 @@ fn initialize_schema(
         tx.execute_batch(history_store::HISTORY_SCHEMA)?;
         tx.execute_batch(DESCRIPTION_REWRITE_SCHEMA)?;
         tx.execute_batch(NOTIFICATION_PIN_SCHEMA)?;
+        tx.execute_batch(WALKTHROUGH_SCHEMA)?;
         tx.execute(
             "INSERT INTO meta (key, value) VALUES ('schema_version', ?1)",
             params![SCHEMA_VERSION.to_string()],
@@ -695,6 +713,7 @@ fn initialize_schema(
             }
             46 => migration_comments::migrate_46_to_47(&tx)?,
             47 => tx.execute_batch(NOTIFICATION_PIN_SCHEMA)?,
+            48 => tx.execute_batch(WALKTHROUGH_SCHEMA)?,
             other => return Err(CacheError::UnsupportedSchema { found: other }),
         }
         from += 1;
@@ -5596,6 +5615,7 @@ impl Cache {
         tx.execute("DELETE FROM checks WHERE item_id = ?1", params![id])?;
         tx.execute("DELETE FROM viewed WHERE item_id = ?1", params![id])?;
         tx.execute("DELETE FROM reveals WHERE item_id = ?1", params![id])?;
+        tx.execute("DELETE FROM walkthroughs WHERE item_id = ?1", params![id])?;
         tx.execute(
             "DELETE FROM description_rewrites WHERE item_id = ?1",
             params![id],
@@ -6039,6 +6059,73 @@ impl Cache {
             )?;
         }
         Ok(())
+    }
+
+    /// Keep an item's walkthrough, replacing the one it had.
+    pub fn put_walkthrough(&self, walk: &Walkthrough) -> Result<(), CacheError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO walkthroughs
+                 (item_id, base, head, backend, model, effort, written_at, files, steps)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                walk.item_id,
+                walk.base,
+                walk.head,
+                walk.backend,
+                walk.model,
+                walk.effort,
+                walk.written_at.to_string(),
+                serde_json::to_string(&walk.files)?,
+                serde_json::to_string(&walk.steps)?,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// An item's walkthrough, if it has one. A row that no longer reads
+    /// is none: the reader writes another.
+    pub fn walkthrough(&self, item_id: &str) -> Result<Option<Walkthrough>, CacheError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT base, head, backend, model, effort, written_at, files, steps
+                 FROM walkthroughs WHERE item_id = ?1",
+                params![item_id],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, String>(4)?,
+                        r.get::<_, String>(5)?,
+                        r.get::<_, String>(6)?,
+                        r.get::<_, String>(7)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((base, head, backend, model, effort, written_at, files, steps)) = row else {
+            return Ok(None);
+        };
+        let (Ok(written_at), Ok(files), Ok(steps)) = (
+            written_at.parse(),
+            serde_json::from_str(&files),
+            serde_json::from_str(&steps),
+        ) else {
+            return Ok(None);
+        };
+        Ok(Some(Walkthrough {
+            item_id: item_id.to_string(),
+            base,
+            head,
+            backend,
+            model,
+            effort,
+            written_at,
+            files,
+            steps,
+        }))
     }
 
     /// Insert a branch cut from another item, `untrusted` when it holds
@@ -9108,6 +9195,78 @@ mod tests {
             c.repo_server_trust().unwrap(),
             [(slatedb, "jdtls".to_string())]
         );
+    }
+
+    fn walkthrough(item_id: &str, head: &str) -> Walkthrough {
+        Walkthrough {
+            item_id: item_id.into(),
+            base: "base".into(),
+            head: head.into(),
+            backend: "claude-code".into(),
+            model: "sonnet".into(),
+            effort: "medium".into(),
+            written_at: "2026-10-26T09:00:00Z".parse().unwrap(),
+            files: vec![WalkFile {
+                path: "src/scan.rs".into(),
+                base_blob: Some("b".into()),
+                head_blob: None,
+            }],
+            steps: vec![WalkStep {
+                id: "s1".into(),
+                title: "The scan".into(),
+                path: "src/scan.rs".into(),
+                hunks: vec![1, 3],
+                body: "It skips a deleted root.".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn a_walkthrough_round_trips_and_the_next_replaces_it() {
+        let c = Cache::open_in_memory().unwrap();
+        assert_eq!(c.walkthrough("item").unwrap(), None);
+        let first = walkthrough("item", "head1");
+        c.put_walkthrough(&first).unwrap();
+        assert_eq!(c.walkthrough("item").unwrap(), Some(first));
+        let second = walkthrough("item", "head2");
+        c.put_walkthrough(&second).unwrap();
+        assert_eq!(c.walkthrough("item").unwrap(), Some(second));
+        assert_eq!(c.walkthrough("other").unwrap(), None);
+    }
+
+    #[test]
+    fn deleting_an_item_deletes_its_walkthrough() {
+        let c = Cache::open_in_memory().unwrap();
+        c.put_walkthrough(&walkthrough("item", "head")).unwrap();
+        c.put_walkthrough(&walkthrough("other", "head")).unwrap();
+        c.delete_item("item").unwrap();
+        assert_eq!(c.walkthrough("item").unwrap(), None);
+        assert!(c.walkthrough("other").unwrap().is_some());
+    }
+
+    #[test]
+    fn schema_48_gains_a_table_of_walkthroughs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("perch.db");
+        {
+            let cache = Cache::open(&path, None).unwrap();
+            cache
+                .conn
+                .execute_batch("DROP TABLE walkthroughs")
+                .unwrap();
+            cache.set_meta("schema_version", "48").unwrap();
+        }
+        let (cache, outcome) = Cache::open_with_outcome(&path, None).unwrap();
+        assert_eq!(
+            outcome,
+            CacheOpen::Migrated {
+                from: 48,
+                to: SCHEMA_VERSION
+            }
+        );
+        assert_eq!(cache.walkthrough("item").unwrap(), None);
+        cache.put_walkthrough(&walkthrough("item", "head")).unwrap();
+        assert!(cache.walkthrough("item").unwrap().is_some());
     }
 
     #[test]
