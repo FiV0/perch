@@ -33,6 +33,7 @@ use floem::Application;
 
 mod dump;
 mod scan_cli;
+mod schema_cli;
 mod scope_cli;
 mod timeline_cli;
 
@@ -118,6 +119,11 @@ fn main() {
     // The icon and launcher entry a Linux desktop finds Perch by.
     if args.get(1).map(String::as_str) == Some("--install-desktop") {
         desktop_entry::run(&args[2..]);
+        return;
+    }
+    // The cache back to main's schema, for main's Perch to open again.
+    if args.get(1).map(String::as_str) == Some("--roll-back-schema") {
+        schema_cli::run(&args[2..]);
         return;
     }
     let seeded_theme = client_settings::seed_theme(&perch_core::config::perch_home());

@@ -151,6 +151,8 @@ pub enum CacheError {
     NewerSchema { found: u32, current: u32 },
     #[error("database schema {found} is not this build's schema {current}, and a read-only open does not migrate it; use the perch that came with the running Perch")]
     OtherSchema { found: u32, current: u32 },
+    #[error("database schema {found} is not one this build can roll back; its contents were left unchanged")]
+    CannotRollBack { found: u32 },
     #[error("invalid run transition from {from:?} to {to:?}")]
     InvalidRunTransition { from: RunStatus, to: RunStatus },
     #[error("run {0} is already terminal")]
@@ -159,6 +161,21 @@ pub enum CacheError {
     ReviewConflict(String),
     #[error("invalid review transition: {0}")]
     InvalidReviewTransition(String),
+}
+
+impl CacheError {
+    /// Whether SQLite turned the call away because another connection, a
+    /// running Perch, holds the database.
+    pub fn is_locked(&self) -> bool {
+        matches!(
+            self,
+            CacheError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+                if matches!(
+                    failure.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                )
+        )
+    }
 }
 
 /// What a run recorded of the discussion it was given: the directory the
@@ -798,6 +815,81 @@ fn drop_repeated_legacy_steps(tx: &Transaction<'_>) -> Result<(), CacheError> {
         [],
     )?;
     Ok(())
+}
+
+/// The schemas this build can take back to the one before, each with what
+/// undoes it, newest first. Only a schema a feature branch added over main
+/// is here, so a cache this build migrated can be handed back to main,
+/// which refuses a schema newer than its own: 49 is the walkthroughs table.
+const ROLLBACKS: &[(u32, &str)] = &[(49, "DROP TABLE IF EXISTS walkthroughs;")];
+
+/// The schema `roll_back` takes a cache back to: the newest one it does not
+/// undo, which is main's.
+pub const ROLLBACK_SCHEMA_VERSION: u32 = 48;
+
+/// What `roll_back` did to a cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RolledBack {
+    /// The cache was at `from`, and is at `to` now.
+    Done { from: u32, to: u32 },
+    /// The cache was at `at`, which needs nothing undone.
+    Nothing { at: u32 },
+}
+
+/// Take the cache at `db_path` back to `ROLLBACK_SCHEMA_VERSION`, undoing
+/// each schema in `ROLLBACKS` newer than that, in one transaction: what
+/// those schemas keep goes with them. A cache at that schema or an older
+/// one is left as it is, and one at a schema `ROLLBACKS` does not know is
+/// refused whole. The cache is read raw, not opened, which would migrate
+/// it forward first. Perch should not be running on it: a running Perch
+/// holding a write fails this with the database locked, and one that is
+/// not would go on writing to what was taken away.
+pub fn roll_back(db_path: &Path) -> Result<RolledBack, CacheError> {
+    // Never made here: there is nothing to roll back in a cache that is
+    // not there.
+    let mut conn = Connection::open_with_flags(
+        db_path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let has_meta: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_meta {
+        return Err(CacheError::MissingSchemaVersion);
+    }
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT value FROM meta WHERE key='schema_version'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let from = raw
+        .and_then(|value| value.parse::<u32>().ok())
+        .ok_or(CacheError::MissingSchemaVersion)?;
+    if from <= ROLLBACK_SCHEMA_VERSION {
+        return Ok(RolledBack::Nothing { at: from });
+    }
+    let mut at = from;
+    while at > ROLLBACK_SCHEMA_VERSION {
+        let Some((_, undo)) = ROLLBACKS.iter().find(|(version, _)| *version == at) else {
+            return Err(CacheError::CannotRollBack { found: from });
+        };
+        tx.execute_batch(undo)?;
+        at -= 1;
+    }
+    tx.execute(
+        "UPDATE meta SET value=?1 WHERE key='schema_version'",
+        params![ROLLBACK_SCHEMA_VERSION.to_string()],
+    )?;
+    tx.commit()?;
+    Ok(RolledBack::Done {
+        from,
+        to: ROLLBACK_SCHEMA_VERSION,
+    })
 }
 
 /// A Done mark keeps the thread it hides. The marks already made have
@@ -9242,6 +9334,107 @@ mod tests {
         c.delete_item("item").unwrap();
         assert_eq!(c.walkthrough("item").unwrap(), None);
         assert!(c.walkthrough("other").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_rollback_takes_the_cache_back_to_main_and_the_next_open_forward_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("perch.db");
+        {
+            let cache = Cache::open(&path, None).unwrap();
+            cache.put_walkthrough(&walkthrough("item", "head")).unwrap();
+        }
+        assert_eq!(
+            roll_back(&path).unwrap(),
+            RolledBack::Done { from: 49, to: 48 }
+        );
+        {
+            let conn = Connection::open(&path).unwrap();
+            let version: String = conn
+                .query_row(
+                    "SELECT value FROM meta WHERE key='schema_version'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(version, "48");
+            let table: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='walkthroughs')",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert!(!table, "the walkthroughs went with their schema");
+        }
+        assert_eq!(roll_back(&path).unwrap(), RolledBack::Nothing { at: 48 });
+
+        // This build opens it as it opens any schema 48, and migrates.
+        let (cache, outcome) = Cache::open_with_outcome(&path, None).unwrap();
+        assert_eq!(
+            outcome,
+            CacheOpen::Migrated {
+                from: 48,
+                to: SCHEMA_VERSION
+            }
+        );
+        assert_eq!(cache.walkthrough("item").unwrap(), None);
+    }
+
+    #[test]
+    fn a_rollback_makes_no_cache_and_leaves_one_with_no_schema_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("perch.db");
+        assert!(roll_back(&path).is_err());
+        assert!(!path.exists(), "no cache was made");
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE other (x INTEGER)")
+            .unwrap();
+        assert!(matches!(
+            roll_back(&path),
+            Err(CacheError::MissingSchemaVersion)
+        ));
+    }
+
+    #[test]
+    fn a_rollback_turned_away_by_a_held_cache_says_it_is_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("perch.db");
+        drop(Cache::open(&path, None).unwrap());
+        let mut holder = Connection::open(&path).unwrap();
+        let held = holder
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .unwrap();
+        let mut conn = Connection::open(&path).unwrap();
+        conn.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let error = CacheError::from(
+            conn.transaction_with_behavior(TransactionBehavior::Immediate)
+                .unwrap_err(),
+        );
+        assert!(error.is_locked(), "{error}");
+        assert!(!CacheError::MissingSchemaVersion.is_locked());
+        drop(held);
+    }
+
+    #[test]
+    fn a_rollback_refuses_a_schema_it_does_not_know() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("perch.db");
+        {
+            let cache = Cache::open(&path, None).unwrap();
+            cache.put_walkthrough(&walkthrough("item", "head")).unwrap();
+            cache.set_meta("schema_version", "50").unwrap();
+        }
+        assert!(matches!(
+            roll_back(&path),
+            Err(CacheError::CannotRollBack { found: 50 })
+        ));
+        let conn = Connection::open(&path).unwrap();
+        let rows: i64 = conn
+            .query_row("SELECT count(*) FROM walkthroughs", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "nothing was taken away");
     }
 
     #[test]

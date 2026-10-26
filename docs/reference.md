@@ -2326,3 +2326,12 @@ shows any error so you can correct it.
 cargo test --workspace
 cargo run -p perch-app
 ```
+
+A build with a newer cache schema than main's migrates the cache when it
+opens it, and main then refuses it. `perch --roll-back-schema` takes the
+cache back to main's schema, dropping what the newer one keeps; quit Perch
+first.
+
+```sh
+cargo run -p perch-app -- --roll-back-schema
+```
