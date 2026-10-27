@@ -859,6 +859,10 @@ pub const WALK_SUMMARY_MAX: f64 = 560.0;
 pub const WALK_MAX_DOTS: usize = 24;
 pub const WALK_DOT: f64 = 8.0;
 pub const WALK_DOT_GAP: f64 = 5.0;
+/// The room Walkthrough's strip keeps for `Step 3 of 9 · scan.rs ⌄`, so
+/// ‹ and › after it stay put from one step to the next. A longer file
+/// name is ellipsized.
+pub const WALK_STEP_MENU_WIDTH: f64 = 260.0;
 /// Widest a tab grows before its name is ellipsized.
 pub const TAB_MAX_WIDTH: f64 = 210.0;
 

@@ -741,10 +741,18 @@ fn name_of(path: &str) -> String {
 /// The strip over a step: on its left, the steps' menu, the way back and
 /// on, and a dot for each step; on its right, the item's notice and the
 /// way back from a past review's files, then Code's controls for the file.
+/// The menu has a room of its own, as wide whatever the step's file is
+/// called, so the arrows after it don't move as the reader steps.
 fn strip(app: AppState, state: ReviewState, backend: Rc<Backend>) -> impl IntoView {
     Stack::horizontal((
         Stack::horizontal((
-            step_menu(app, state, backend.clone()),
+            Container::new(step_menu(app, state, backend.clone()))
+                .debug_name("walkthrough step menu room")
+                .style(|s| {
+                    s.width(theme::WALK_STEP_MENU_WIDTH)
+                        .min_width(0.0)
+                        .items_center()
+                }),
             arrow(state, false),
             arrow(state, true),
             dots(state).style(|s| s.margin_left(8.0)),
@@ -819,6 +827,7 @@ fn step_menu(app: AppState, state: ReviewState, backend: Rc<Backend>) -> impl In
             .height(28.0)
             .padding_horiz(8.0)
             .min_width(0.0)
+            .max_width_full()
             .border_radius(theme::RADIUS)
             .hover(|s| {
                 s.background(theme::canvas_hover())
@@ -1397,7 +1406,7 @@ mod tests {
 
     use crate::backend::Command;
     use crate::review::doc::DocRow;
-    use crate::review::header::tests::named;
+    use crate::review::header::tests::{named, rect};
 
     /// `n` lines numbered from `from`.
     fn context(from: usize, n: usize) -> String {
@@ -1875,6 +1884,30 @@ mod tests {
         assert_eq!(w.on().as_deref(), Some("s3"));
         w.click("walkthrough previous");
         assert_eq!(w.on().as_deref(), Some("s2"));
+    }
+
+    #[test]
+    fn the_arrows_stay_put_from_step_to_step_and_a_long_name_is_cut_short() {
+        let files = vec![changed("src/scan.rs"), changed("src/store.rs")];
+        let mut walk = walkthrough(&files);
+        walk.steps[2].path =
+            "src/a_file_whose_name_runs_well_past_the_room_the_strip_keeps.rs".into();
+        let mut w = window(Some(walk), ItemTab::Walkthrough);
+        let mut arrows = Vec::new();
+        for on in ["s1", "s2", "s3"] {
+            assert_eq!(w.on().as_deref(), Some(on));
+            let room = rect(&w.harness, "walkthrough step menu room");
+            let menu = rect(&w.harness, "walkthrough steps");
+            let previous = rect(&w.harness, "walkthrough previous");
+            assert!(menu.x1 <= room.x1 + 0.5, "{on}: {menu:?} past {room:?}");
+            assert!(room.x1 <= previous.x0, "{on}: {room:?} over {previous:?}");
+            if on == "s3" {
+                assert!(menu.x1 >= room.x1 - 0.5, "the long name fills the room");
+            }
+            arrows.push((previous.x0, rect(&w.harness, "walkthrough next").x0));
+            w.click("walkthrough next");
+        }
+        assert!(arrows.windows(2).all(|a| a[0] == a[1]), "{arrows:?}");
     }
 
     #[test]

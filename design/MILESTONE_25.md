@@ -216,7 +216,9 @@ on its surface. On its left:
   touched (see [When the code moves on](#when-the-code-moves-on)).
   Picking one goes there. Last, **Write it again with Claude**, which
   writes a whole new walkthrough with the picked agent and replaces this
-  one when it is ready.
+  one when it is ready. The button has `WALK_STEP_MENU_WIDTH` (260)
+  points to itself, whatever the file is called, so the arrows after it
+  stay put as you step; a longer name is ellipsized.
 - **‹** and **›**, previous and next, with tips naming their keys, and
   greyed at the ends.
 - A dot for each step: the one on screen filled with the accent, a
