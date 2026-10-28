@@ -495,7 +495,7 @@ fn offer(app: AppState, state: ReviewState, backend: Rc<Backend>) -> impl IntoVi
             Label::derived(move || {
                 format!(
                     "{} reads the branch and takes you through it a step at a time, in the \
-                     order it's best read. It reads the worktree and changes nothing.",
+                     order it's best read.",
                     agent()
                 )
             })

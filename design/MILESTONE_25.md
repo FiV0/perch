@@ -89,7 +89,7 @@ The pane holds a column at its centre, as Code's empty pane does:
 
 - **Walk through this change**, as a heading.
 - `Claude reads the branch and takes you through it a step at a time, in
-  the order it's best read. It reads the worktree and changes nothing.`
+  the order it's best read.`
   (`Codex` when Codex is picked.)
 - **Write walkthrough with Claude**, or **with Codex**: the agent, model
   and effort last sent (`agent_last`), as Write with Claude has, or the
