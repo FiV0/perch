@@ -225,7 +225,9 @@ Each step is a page. The strip over it has **Step 3 of 9 · scan.rs**, whose
 menu lists the steps, says who wrote the walkthrough for which commit, and has
 **Write it again**; the previous and next arrows; a dot for each step; and,
 on its right, Code's controls for the file. The summary on the left is the
-agent's, with code, text diagrams and links into the code; under it,
+agent's, with code, text diagrams and links into the code, written in plain
+English by the rules of SlateDB's simple-english skill, which Perch gives the
+agent with the prompt; under it,
 **Discussion here** lists the threads in the step's hunks, and a row opens
 Conversation on the thread's card. The diff on the right is Code's editor over
 the step's hunks: what another step has is behind a divider that names the

@@ -164,6 +164,21 @@ The framing is the appended system prompt:
 > Answer with one JSON object and nothing else:
 > `{"steps": [{"title": "…", "path": "…", "hunks": [1, 2], "body": "…"}]}`
 
+Before the answer's line comes the skill the steps are written by:
+SlateDB's simple-english, kept whole in `crates/perch-app/skills/` as
+triplox has it at 3924103. The agent cannot read Perch's files from the
+reviewed repository, so the prompt carries the skill, without its front
+matter, and its `references/word-swaps.md`, with a paragraph before
+them:
+
+> Write every step's title and body by the simple-english skill that
+> follows, in its Plain mode. A body is a document in the skill's sense,
+> mostly descriptive text. The skill's rules for The Reply are for a
+> chat, and apply neither to a body nor to the answer. Of the skill's
+> references only `references/word-swaps.md` is given, after the skill.
+> The skill says how to write, not what the steps cover or how the
+> answer is put: where the two differ, the rest of this prompt holds.
+
 The user message gives:
 
 - The two commits the walkthrough is for: the merge base and the head
@@ -496,9 +511,11 @@ Headless tests in the style of the ones they sit beside.
   comes back after its predecessor; a `keep` of a changed step is
   dropped; new steps take new ids; afterwards nothing is new and the
   reader is on the kept step, or the one written in its place.
-- The prompts: the framing; base and head; the description quoted as
-  untrusted; every changed file with its hunks; the `git show` line. The
-  Rewrite's lists the steps, which are changed, and the new files.
+- The prompts: the framing; the skill and its word swaps, with no front
+  matter, before the answer's line; base and head; the description
+  quoted as untrusted; every changed file with its hunks; the `git show`
+  line. The Rewrite's lists the steps, which are changed, and the new
+  files.
 - The switch: three segments in order; Walkthrough hidden without a
   checkout; `Cmd-Shift-1` and `Cmd-Shift-2` still go to Conversation and
   Code; the pane comes back on Walkthrough at its step.
