@@ -300,6 +300,11 @@ pub enum Command {
     StopWalkthrough {
         item_id: String,
     },
+    /// Forget the item's walkthrough, in the cache and in every window
+    /// showing the item, which hears `Walkthrough` with none.
+    DiscardWalkthrough {
+        item_id: String,
+    },
     /// Submit a final review of the exact pull request head the reader saw,
     /// with the drafts in the cache: the backend reads them itself, so a
     /// stale view cannot post one the reader deleted.
@@ -3608,6 +3613,12 @@ impl Backend {
         });
     }
 
+    pub fn discard_walkthrough(&self, item_id: &str) {
+        let _ = self.commands.send(Command::DiscardWalkthrough {
+            item_id: item_id.to_string(),
+        });
+    }
+
     pub fn prepare_feedback(&self, request: crate::feedback::PrepareRequest) {
         let _ = self
             .commands
@@ -5793,6 +5804,9 @@ async fn command_loop(ctx: Ctx, mut commands: UnboundedReceiver<connections::Inb
             }
             Command::StopWalkthrough { item_id } => {
                 walkthrough::stop(&item_id);
+            }
+            Command::DiscardWalkthrough { item_id } => {
+                walkthrough::discard(&ctx, &item_id);
             }
             Command::SubmitPullRequestReview {
                 attempt_id,

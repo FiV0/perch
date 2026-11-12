@@ -24,7 +24,7 @@ use perch_github::{Author, CommentThread, WalkStep, Walkthrough};
 
 use crate::backend::{Backend, Event};
 use crate::icons::SidebarIcon;
-use crate::review::cards::tip;
+use crate::review::cards::{tip, tip_with};
 use crate::review::doc::{CardId, Hidden};
 use crate::review::model::{AgentChoice, ItemTab, LoadedFile, ReviewState, WalkNote, WalkRun};
 use crate::review::threads::{model_groups, nearest_effort};
@@ -228,6 +228,28 @@ fn write(app: AppState, state: ReviewState, backend: &Backend, chosen: AgentChoi
         started.insert(item_id.clone());
     });
     backend.write_walkthrough(&item_id, chosen, rewrite);
+}
+
+/// Start over: the walkthrough there is goes, from the cache too, and a
+/// new one is written from scratch with the picked agent. The pane shows
+/// the run, as it does the first one's; a run stopped or failed leaves
+/// the offer, with no walkthrough to go back to.
+fn start_over(app: AppState, state: ReviewState, backend: &Backend) {
+    let Some(item_id) = state
+        .item
+        .with_untracked(|i| i.as_ref().map(|i| i.id.clone()))
+    else {
+        return;
+    };
+    Effect::batch(|| {
+        state.walkthrough.set(None);
+        state.walk_step.set(None);
+        state.walk_whole.set(false);
+        state.walk_shown.set(Default::default());
+        state.walk_places.set(Default::default());
+        backend.discard_walkthrough(&item_id);
+        write(app, state, backend, choice(app, state), false);
+    });
 }
 
 fn stop(state: ReviewState, backend: &Backend) {
@@ -739,7 +761,7 @@ fn name_of(path: &str) -> String {
 }
 
 /// The strip over a step: on its left, the steps' menu, the way back and
-/// on, and a dot for each step; on its right, the item's notice and the
+/// on, a dot for each step, and Start over; on its right, the item's notice and the
 /// way back from a past review's files, then Code's controls for the file.
 /// The menu has a room of its own, as wide whatever the step's file is
 /// called, so the arrows after it don't move as the reader steps.
@@ -756,6 +778,7 @@ fn strip(app: AppState, state: ReviewState, backend: Rc<Backend>) -> impl IntoVi
             arrow(state, false),
             arrow(state, true),
             dots(state).style(|s| s.margin_left(8.0)),
+            start_over_button(app, state, backend.clone()).style(|s| s.margin_left(12.0)),
         ))
         .style(|s| {
             s.items_center()
@@ -786,6 +809,27 @@ fn strip(app: AppState, state: ReviewState, backend: Rc<Backend>) -> impl IntoVi
             .border_bottom(1.0)
             .border_color(theme::border())
     })
+}
+
+/// **Start over**: discard the walkthrough and write a new one from
+/// scratch with the picked agent. Greyed while a run is under way, or
+/// with no agent to write it.
+fn start_over_button(app: AppState, state: ReviewState, backend: Rc<Backend>) -> impl IntoView {
+    tip_with(
+        action_button(
+            || "Start over".to_string(),
+            "walkthrough start over",
+            false,
+            move || has_agent(app) && state.walk_run.with(Option::is_none),
+            move || start_over(app, state, &backend),
+        ),
+        move || {
+            format!(
+                "Discard this walkthrough and write a new one with {}",
+                agent_word(choice(app, state).0)
+            )
+        },
+    )
 }
 
 /// `Step 3 of 9 · scan.rs ⌄`, which drops the steps' menu.
@@ -1777,6 +1821,63 @@ mod tests {
         w.redraw();
         assert!(w.has("Stopped."));
         assert!(w.has("Write walkthrough with Claude"));
+    }
+
+    #[test]
+    fn start_over_discards_the_walkthrough_and_writes_one_from_scratch() {
+        let mut w = walking();
+        w.state.go_to_step(Some("s2".into()));
+        w.redraw();
+        w.commands();
+        w.click("walkthrough start over");
+        let sent = w.commands();
+        let discard = sent
+            .iter()
+            .position(|c| matches!(c, Command::DiscardWalkthrough { item_id } if item_id == "pr"));
+        let write = sent.iter().position(|c| {
+            matches!(
+                c,
+                Command::WriteWalkthrough { item_id, rewrite: false, choice }
+                    if item_id == "pr" && choice.1 == "sonnet"
+            )
+        });
+        assert!(
+            matches!((discard, write), (Some(d), Some(w)) if d < w),
+            "discarded, then written: {sent:?}"
+        );
+        assert_eq!(
+            w.state.walkthrough.get_untracked(),
+            None,
+            "the old one is gone"
+        );
+        assert_eq!(w.state.walk_step.get_untracked(), None);
+        assert!(w.has("walkthrough run"), "the pane shows the run");
+
+        // Stopped, there is nothing to go back to: the offer.
+        w.app.apply_with_review(
+            Event::WalkthroughStopped {
+                item_id: "pr".into(),
+            },
+            w.state,
+        );
+        w.redraw();
+        assert!(w.has("Stopped."));
+        assert!(w.has("Write walkthrough with Claude"));
+        assert_eq!(w.state.walkthrough.get_untracked(), None);
+    }
+
+    #[test]
+    fn start_over_does_nothing_while_a_run_is_under_way() {
+        let mut w = walking();
+        w.state.walk_run.set(Some(WalkRun {
+            run: Default::default(),
+            rewriting: Some(1),
+        }));
+        w.redraw();
+        w.commands();
+        w.click("walkthrough start over");
+        assert!(w.commands().is_empty());
+        assert!(w.state.walkthrough.get_untracked().is_some());
     }
 
     #[test]

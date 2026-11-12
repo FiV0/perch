@@ -33,8 +33,8 @@ time, in the order it is best read.
 ## Non-goals
 
 - Writing a walkthrough on its own. Nothing runs until Write walkthrough,
-  Rewrite or Write it again is pressed: not when an item opens, not on a
-  push, not for a review request.
+  Rewrite, Write it again or Start over is pressed: not when an item
+  opens, not on a push, not for a review request.
 - Any range but the branch. A walkthrough is always of Branch, the merge
   base to the head, whatever the scope menu says. Walking through the
   commits since you last looked is a follow-up.
@@ -240,9 +240,17 @@ on its surface. On its left:
   changed one in the notice's colour, the rest hollow. A dot's tip is its
   step's title, and a click goes there. Past `WALK_MAX_DOTS` (24) steps,
   a bar as wide as 24 dots, filled to where you are, takes their place.
+- **Start over**, after the dots.
 
 On its right, Code's own controls for the file: the change navigation,
 Show whole, Wrap, Stacked and Split, and the Files drawer's tile.
+
+Start over, unlike Write it again, discards the walkthrough
+at once, from the cache too (`DiscardWalkthrough { item_id }`), and writes
+a new one from scratch with the picked agent. The pane shows the run as it
+shows the first one's, and a run that is stopped or fails leaves the
+offer, with no walkthrough to go back to. It is greyed while a run is
+under way or with no CLI installed, and its tip names the agent.
 
 Under the strip, two columns. The summary takes `WALK_SUMMARY_FRACTION`
 (0.4) of the pane, kept between `WALK_SUMMARY_MIN` (320) and
@@ -604,14 +612,15 @@ Headless tests in the style of the ones they sit beside.
 
 ## Things the implementer should not do
 
-- Don't start a run without Write walkthrough, Rewrite or Write it again.
+- Don't start a run without Write walkthrough, Rewrite, Write it again or
+  Start over.
 - Don't let the run write, reach the network, or have anything but Ask's
   rules.
 - Don't give the agent the discussion's comments. The description is the
   only text from GitHub in the prompt.
 - Don't show a walkthrough the check refused, or any part of one.
 - Don't drop an old walkthrough before the new one has passed the check,
-  and don't keep it after.
+  and don't keep it after, but for Start over, which is pressed to drop it.
 - Don't add tabs to Code's strip, or change the file active on Code, from
   Walkthrough.
 - Don't change the scope remembered for the next item.

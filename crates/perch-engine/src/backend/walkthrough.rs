@@ -35,6 +35,18 @@ pub(super) fn stop(item_id: &str) {
     }
 }
 
+/// Forget the item's walkthrough, and tell the windows showing it that
+/// it has none. A run under way goes on, and keeps what it writes.
+pub(super) fn discard(ctx: &Ctx, item_id: &str) {
+    if let Some(Err(e)) = ctx.with_cache(|c| c.delete_walkthrough(item_id)) {
+        tracing::warn!(item_id, error = %e, "could not discard the walkthrough");
+    }
+    let _ = ctx.events.send(Event::Walkthrough {
+        item_id: item_id.to_string(),
+        walkthrough: None,
+    });
+}
+
 /// What an item opening is told: its walkthrough, as kept, and the run
 /// writing one, when there is one.
 pub(super) fn send_kept(ctx: &Ctx, item_id: &str) {

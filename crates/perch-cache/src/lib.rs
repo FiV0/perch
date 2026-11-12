@@ -6174,6 +6174,15 @@ impl Cache {
         Ok(())
     }
 
+    /// Forget an item's walkthrough, if it has one.
+    pub fn delete_walkthrough(&self, item_id: &str) -> Result<(), CacheError> {
+        self.conn.execute(
+            "DELETE FROM walkthroughs WHERE item_id = ?1",
+            params![item_id],
+        )?;
+        Ok(())
+    }
+
     /// An item's walkthrough, if it has one. A row that no longer reads
     /// is none: the reader writes another.
     pub fn walkthrough(&self, item_id: &str) -> Result<Option<Walkthrough>, CacheError> {
@@ -9334,6 +9343,17 @@ mod tests {
         c.delete_item("item").unwrap();
         assert_eq!(c.walkthrough("item").unwrap(), None);
         assert!(c.walkthrough("other").unwrap().is_some());
+    }
+
+    #[test]
+    fn a_discarded_walkthrough_is_gone_and_the_others_stay() {
+        let c = Cache::open_in_memory().unwrap();
+        c.put_walkthrough(&walkthrough("item", "head")).unwrap();
+        c.put_walkthrough(&walkthrough("other", "head")).unwrap();
+        c.delete_walkthrough("item").unwrap();
+        assert_eq!(c.walkthrough("item").unwrap(), None);
+        assert!(c.walkthrough("other").unwrap().is_some());
+        c.delete_walkthrough("item").unwrap();
     }
 
     #[test]
