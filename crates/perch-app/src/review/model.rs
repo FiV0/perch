@@ -467,7 +467,9 @@ pub struct Place {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Spot {
     Conversation,
-    Step { id: Option<String> },
+    Step {
+        id: Option<String>,
+    },
     Code,
     Line {
         path: String,
@@ -1303,7 +1305,7 @@ pub struct ReviewState {
     /// editor pane, which holds the backend handle to save it as open.
     pub tree_wanted: RwSignal<bool>,
     /// The open item's walkthrough, as kept. `None` before one is written.
-    pub walkthrough: RwSignal<Option<Arc<perch_github::Walkthrough>>>,
+    pub walkthrough: RwSignal<Option<Arc<perch_core::Walkthrough>>>,
     /// A walkthrough run under way on the open item.
     pub walk_run: RwSignal<Option<WalkRun>>,
     /// Why the last walkthrough run left nothing, until the next press.
@@ -4153,7 +4155,7 @@ impl ReviewState {
 
     /// The step on screen: the one `walk_step` names, or the first, when
     /// the item has a walkthrough. Tracked.
-    pub fn shown_step(&self) -> Option<perch_github::WalkStep> {
+    pub fn shown_step(&self) -> Option<perch_core::WalkStep> {
         let id = self.walk_step.get();
         self.walkthrough.with(|walk| {
             let walk = walk.as_ref()?;

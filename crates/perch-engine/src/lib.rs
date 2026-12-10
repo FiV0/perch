@@ -23,4 +23,5 @@ pub mod review;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod update;
+pub mod walkthrough;
 pub mod wire;

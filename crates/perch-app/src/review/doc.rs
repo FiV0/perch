@@ -27,18 +27,12 @@ use std::collections::BTreeSet;
 use perch_core::{CommentThread, Side};
 use perch_git::{DisplayBuffer, LineStatus, Row};
 
+pub use perch_engine::review::doc::{
+    display_of_heads, hunk_labels, hunks_below, runs, Expand, Hidden, HiddenLabel, HunkRange, Run,
+    CONTEXT_LINES, REVEAL_STEP,
+};
+
 use crate::review::wrap;
-
-/// How many lines of context stay in view on each side of a change or an
-/// anchor. A run that is not longer than twice this is shown whole: a
-/// divider hiding two lines is worse than the two lines.
-pub const CONTEXT_LINES: usize = 3;
-
-/// How many lines a divider's Up or Down reveals at one end of its run,
-/// as github.com's expanders do. A run between two changes of this many
-/// lines or fewer offers All instead, since one click of either would
-/// open it whole anyway.
-pub const REVEAL_STEP: usize = 20;
 
 /// A collapsed card is two rows: the first author, the first line, and
 /// how many messages follow, in a box with room round it, as github.com
@@ -130,17 +124,6 @@ pub struct Card {
     pub side: Side,
 }
 
-/// One of a divider's expanders, as github.com draws them in its hunk
-/// rows: Down grows the code above the divider down into the run's first
-/// lines, Up grows the code below it up into the run's last, and All opens
-/// the whole run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Expand {
-    Down,
-    Up,
-    All,
-}
-
 /// One row of the document. Hashed, because the gutter keys its rows on
 /// what they are as well as where, so a row that is the same thing after
 /// an edit keeps its view and one that is not is rebuilt.
@@ -167,38 +150,6 @@ pub enum DocRow {
     /// into the hidden runs the document was built with. A fold's divider
     /// to everything but its own layer: no line, no expander.
     Hidden { hidden: usize },
-}
-
-/// What a hidden run's divider says it stands for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum HiddenLabel {
-    /// Hunks another step has: that step, by its index in the
-    /// walkthrough's steps, and how many hunks.
-    Elsewhere { step: usize, changes: usize },
-    /// Hunks no step has, and how many.
-    Unwalked { changes: usize },
-}
-
-/// A run of display lines a walkthrough's step hides behind one divider:
-/// one or more of the file's hunks that it does not show, and the
-/// unchanged lines between them and the hunks it does. Unlike a fold it
-/// has changes and ghosts in it, so it has no head lines to reveal by and
-/// no expanders; its divider says where the hunks are instead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Hidden {
-    /// First and last display line hidden, inclusive.
-    pub first: usize,
-    pub last: usize,
-    /// The hunks it holds, numbered from 1 down the file, inclusive.
-    pub hunks: (usize, usize),
-    pub label: HiddenLabel,
-}
-
-impl Hidden {
-    /// Whether a display line is behind it.
-    pub fn holds(&self, display: usize) -> bool {
-        (self.first..=self.last).contains(&display)
-    }
 }
 
 /// The part of its line a row shows: `len` bytes from byte `from` of the
@@ -857,17 +808,6 @@ fn tint_of(row: Row) -> Tint {
     }
 }
 
-/// The display line of each head line, by head line. The buffer keeps the
-/// head's lines in order, so the table is the head rows' positions.
-fn display_of_heads(buffer: &DisplayBuffer) -> Vec<usize> {
-    buffer
-        .rows
-        .iter()
-        .enumerate()
-        .filter_map(|(display, row)| row.head_line().map(|_| display))
-        .collect()
-}
-
 /// The document of the stacked layout: the unified buffer with each fold
 /// in `folds` replaced by a divider, a row for each of its expanders, and
 /// each card's rows reserved under its line. The folds are in display
@@ -1119,287 +1059,6 @@ pub fn build_split_hiding(
 // ---------------------------------------------------------------------------
 // Folds
 // ---------------------------------------------------------------------------
-
-/// A run of unchanged display lines a divider stands for. The run has no
-/// ghost in it, so its head lines are as consecutive as its display lines,
-/// and `first_head` places it in the head file for the reveals, which are
-/// in head lines.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Run {
-    /// First and last display line hidden, inclusive.
-    pub first: usize,
-    pub last: usize,
-    /// The head line `first` is.
-    pub first_head: usize,
-    /// The head lines of the run as the folds have it by default, which
-    /// this is a piece of once the reveals have cut it: what Reset folds
-    /// back to, and what a reveal has to overlap for Reset to be offered,
-    /// so that the divider above a run revealed in the middle offers it.
-    pub default_heads: (usize, usize),
-}
-
-impl Run {
-    /// A run of the default folds, which is its own default.
-    pub fn new(first: usize, last: usize, first_head: usize) -> Self {
-        let last_head = first_head + (last - first);
-        Self {
-            first,
-            last,
-            first_head,
-            default_heads: (first_head, last_head),
-        }
-    }
-
-    /// The head line `last` is.
-    pub fn last_head(&self) -> usize {
-        self.first_head + (self.last - self.first)
-    }
-
-    /// How many lines the run hides.
-    pub fn len(&self) -> usize {
-        self.last - self.first + 1
-    }
-
-    /// The expanders the run's divider holds, top to bottom, a row each,
-    /// as github.com chooses them: Up alone for a run that starts the file,
-    /// which has no code above it to grow down, and Down alone for one
-    /// that ends it; between two changes, All for a run one step opens
-    /// whole, and Down over Up for a longer one. `len` is the length of
-    /// the buffer the run is in.
-    pub fn expanders(&self, len: usize) -> &'static [Expand] {
-        if self.first == 0 {
-            &[Expand::Up]
-        } else if self.last + 1 >= len {
-            &[Expand::Down]
-        } else if self.len() <= REVEAL_STEP {
-            &[Expand::All]
-        } else {
-            &[Expand::Down, Expand::Up]
-        }
-    }
-
-    /// The head lines an expander reveals.
-    pub fn reveals(&self, expand: Expand) -> (usize, usize) {
-        match expand {
-            Expand::Down => self.top(),
-            Expand::Up => self.bottom(),
-            Expand::All => self.whole(),
-        }
-    }
-
-    /// The head lines Down reveals: the first `REVEAL_STEP` of the run,
-    /// which follow the code above the divider.
-    pub fn top(&self) -> (usize, usize) {
-        (
-            self.first_head,
-            (self.first_head + REVEAL_STEP - 1).min(self.last_head()),
-        )
-    }
-
-    /// The head lines Up reveals: the last `REVEAL_STEP` of the run,
-    /// which lead into the code below the divider.
-    pub fn bottom(&self) -> (usize, usize) {
-        (
-            (self.last_head() + 1)
-                .saturating_sub(REVEAL_STEP)
-                .max(self.first_head),
-            self.last_head(),
-        )
-    }
-
-    /// The head lines All reveals: every one.
-    pub fn whole(&self) -> (usize, usize) {
-        (self.first_head, self.last_head())
-    }
-}
-
-/// A hunk as a git header counts it: how many lines of each file come
-/// before it, and how many of each it has.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HunkRange {
-    pub old_before: usize,
-    pub old_count: usize,
-    pub new_before: usize,
-    pub new_count: usize,
-}
-
-impl HunkRange {
-    /// The header's ranges, as git writes them: `@@ -12,7 +12,8 @@`, a
-    /// count of one left off, and an empty side numbered by the line
-    /// before it.
-    pub fn header(&self) -> String {
-        let side = |before: usize, count: usize| match count {
-            0 => format!("{before},0"),
-            1 => format!("{}", before + 1),
-            n => format!("{},{n}", before + 1),
-        };
-        format!(
-            "@@ -{} +{} @@",
-            side(self.old_before, self.old_count),
-            side(self.new_before, self.new_count)
-        )
-    }
-}
-
-/// The hunk shown below each divider, by fold: the display lines from the
-/// one after its run up to the next run, or to the end of the buffer.
-/// `None` for a run that ends the buffer, which has nothing below it and,
-/// as on github.com, no header. Every ghost and every unchanged line is a
-/// line of the base, in order, and every line that is not a ghost is one
-/// of the head, so one pass counts both.
-///
-/// `None` too for a fold past the end of `buffer`. The divider layer's
-/// labels read the file and the doc's folds, and when a reload shortens
-/// the file they run once with the new buffer and the old folds, before
-/// the doc is rebuilt and the folds catch up.
-pub fn hunks_below(buffer: &DisplayBuffer, folds: &[Run]) -> Vec<Option<HunkRange>> {
-    let before = lines_before(buffer);
-    folds
-        .iter()
-        .enumerate()
-        .map(|(i, run)| {
-            let start = run.last + 1;
-            if start >= buffer.len() {
-                return None;
-            }
-            let end = folds.get(i + 1).map_or(buffer.len(), |next| next.first);
-            if end > buffer.len() || start > end {
-                return None;
-            }
-            Some(HunkRange::between(&before, start, end))
-        })
-        .collect()
-}
-
-/// The base and head lines before each display line of a buffer, and past
-/// the last. Every ghost and every unchanged line is a line of the base,
-/// in order, and every line that is not a ghost is one of the head, so one
-/// pass counts both.
-pub fn lines_before(buffer: &DisplayBuffer) -> Vec<(usize, usize)> {
-    let mut before = Vec::with_capacity(buffer.len() + 1);
-    let (mut old, mut new) = (0, 0);
-    before.push((old, new));
-    for row in &buffer.rows {
-        match row {
-            Row::Deleted { .. } => old += 1,
-            Row::Head {
-                status: LineStatus::Unchanged,
-                ..
-            } => {
-                old += 1;
-                new += 1;
-            }
-            Row::Head { .. } => new += 1,
-        }
-        before.push((old, new));
-    }
-    before
-}
-
-impl HunkRange {
-    /// The hunk of display lines `start` up to `end`, exclusive, by the
-    /// counts `lines_before` gives.
-    pub fn between(before: &[(usize, usize)], start: usize, end: usize) -> Self {
-        let ((old_before, new_before), (old_end, new_end)) = (before[start], before[end]);
-        HunkRange {
-            old_before,
-            old_count: old_end - old_before,
-            new_before,
-            new_count: new_end - new_before,
-        }
-    }
-}
-
-/// What each divider's row says, by fold: the header of the hunk below
-/// it, `@@ -1473,6 +1509,7 @@ impl Manifest {`, with the context git
-/// would give it from `base`, the base file's text, when there is one.
-/// `None` where `hunks_below` has no hunk.
-pub fn hunk_labels(
-    buffer: &DisplayBuffer,
-    base: Option<&str>,
-    folds: &[Run],
-) -> Vec<Option<String>> {
-    let base: Option<Vec<&str>> = base.map(|base| base.lines().collect());
-    hunks_below(buffer, folds)
-        .into_iter()
-        .map(|hunk| {
-            let hunk = hunk?;
-            let context = base
-                .as_deref()
-                .and_then(|base| perch_git::hunk_context(base, hunk.old_before));
-            Some(match context {
-                Some(context) => format!("{} {context}", hunk.header()),
-                None => hunk.header(),
-            })
-        })
-        .collect()
-}
-
-/// The default folds of a buffer: every run of unchanged display lines,
-/// less the context at each end that touches something, where what is
-/// left to hide is more than six lines. A divider over six lines or fewer
-/// is worse than the lines, so such a run is shown whole; the same rule
-/// governs the pieces a reveal leaves. The run at the top of the file
-/// keeps its context before the first change and folds from line one; the
-/// run at the bottom keeps its context after the last and folds to the
-/// end. A buffer that is one run has nothing to fold around and gives none.
-///
-/// What a run is folded around is a change, a ghost, or a line in
-/// `anchors`, which are inclusive head line ranges, zero based: the
-/// reader's threads from their first line to their last, and GitHub's
-/// review comments. A line an anchor sits on is never folded.
-pub fn runs(buffer: &DisplayBuffer, anchors: &[(usize, usize)]) -> Vec<Run> {
-    let len = buffer.len();
-    let display_of_head = display_of_heads(buffer);
-    let mut anchored = vec![false; len];
-    for &(first, last) in anchors {
-        for head in first..=last.max(first) {
-            if let Some(&display) = display_of_head.get(head) {
-                anchored[display] = true;
-            }
-        }
-    }
-    let foldable = |display: usize| {
-        buffer.rows[display].status() == Some(LineStatus::Unchanged) && !anchored[display]
-    };
-
-    let mut out = Vec::new();
-    let mut display = 0;
-    while display < len {
-        if !foldable(display) {
-            display += 1;
-            continue;
-        }
-        let start = display;
-        while display < len && foldable(display) {
-            display += 1;
-        }
-        let end = display - 1;
-
-        let at_top = start == 0;
-        let at_bottom = end + 1 == len;
-        if at_top && at_bottom {
-            continue;
-        }
-        // A run no longer than its context at both ends has nothing left
-        // to hide.
-        if end - start < 2 * CONTEXT_LINES {
-            continue;
-        }
-        let first = if at_top { start } else { start + CONTEXT_LINES };
-        let last = if at_bottom { end } else { end - CONTEXT_LINES };
-        // Six lines or fewer left to hide: shown whole, as a reveal's piece
-        // of that size is.
-        if first > last || last - first < 2 * CONTEXT_LINES {
-            continue;
-        }
-        let Some(first_head) = buffer.head_line(first) else {
-            continue;
-        };
-        out.push(Run::new(first, last, first_head));
-    }
-    out
-}
 
 /// The head line ranges the reader asked to see, inclusive and zero based.
 /// Kept as they were added rather than merged, so the set here is the set
@@ -3410,5 +3069,153 @@ mod tests {
         assert_eq!(doc.row_at(0, 9), 0);
         assert_eq!(doc.row_at(0, 25), 1, "second_argument wraps onto row 1");
         assert_eq!(doc.row_at(0, 100), 1, "past the line lands on its last row");
+    }
+
+    fn walk_changes(gaps: &[usize]) -> (String, String) {
+        let mut base = String::new();
+        let mut head = String::new();
+        let mut line = 1;
+        for (i, &gap) in gaps.iter().enumerate() {
+            for _ in 0..gap {
+                let s = format!("line {line}\n");
+                base.push_str(&s);
+                head.push_str(&s);
+                line += 1;
+            }
+            if i + 1 < gaps.len() {
+                base.push_str(&format!("old {i}\n"));
+                head.push_str(&format!("new {i}\n"));
+            }
+        }
+        (base, head)
+    }
+
+    fn walk_buffer(base: &str, head: &str) -> DisplayBuffer {
+        let diff = perch_git::file_diff(base, head);
+        DisplayBuffer::unified(head, base, &diff)
+    }
+
+    #[test]
+    fn a_step_showing_one_and_three_hides_two_in_the_stacked_layout() {
+        use crate::walkthrough::{hidden_runs, hunks, Owner};
+        let (base, head) = walk_changes(&[30, 30, 30, 30]);
+        let b = walk_buffer(&base, &head);
+        let found = hunks(&b, Some(&base));
+        let hidden = hidden_runs(&found, b.len(), |n| match n {
+            1 | 3 => Owner::Shown,
+            _ => Owner::Elsewhere(5),
+        });
+        let folds = runs(&b, &[]);
+        let doc = build_hiding(&b, &folds, &hidden, &[], None);
+
+        let dividers: Vec<&DocRow> = doc
+            .rows
+            .iter()
+            .filter(|r| matches!(r, DocRow::Divider { .. } | DocRow::Hidden { .. }))
+            .collect();
+        assert_eq!(dividers.len(), 3);
+        assert_eq!(doc.folds.len(), 2, "the folds inside the run are gone");
+        let row = doc
+            .rows
+            .iter()
+            .position(|r| matches!(r, DocRow::Hidden { .. }))
+            .unwrap();
+        assert_eq!(doc.hidden_of(row), Some(hidden[0]));
+        assert!(doc.text.contains("new 0") && doc.text.contains("new 2"));
+        assert!(!doc.text.contains("new 1") && !doc.text.contains("old 1"));
+        assert_eq!(doc.row_of_display(found[0].last), Some(row - 1));
+        assert_eq!(doc.row_of_display(found[2].first), Some(row + 1));
+        for display in hidden[0].first..=hidden[0].last {
+            assert_eq!(doc.row_of_display(display), None, "display line {display}");
+        }
+    }
+
+    #[test]
+    fn a_step_showing_one_and_three_hides_two_in_a_split_too() {
+        use crate::walkthrough::{hidden_runs, hunks, Owner};
+        let (base, head) = walk_changes(&[30, 30, 30, 30]);
+        let b = walk_buffer(&base, &head);
+        let diff = perch_git::file_diff(&base, &head);
+        let alignment = perch_git::alignment(&diff, &base, &head);
+        let found = hunks(&b, Some(&base));
+        let hidden = hidden_runs(&found, b.len(), |n| match n {
+            1 | 3 => Owner::Shown,
+            _ => Owner::Elsewhere(5),
+        });
+        let folds = runs(&b, &[]);
+        let (left, right) = build_split_hiding(&alignment, &base, &b, &folds, &hidden, &[], None);
+        assert_eq!(left.len(), right.len());
+        let rows: Vec<usize> = (0..right.len())
+            .filter(|&r| right.hidden_of(r).is_some())
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(left.hidden_of(rows[0]), right.hidden_of(rows[0]));
+        assert!(!right.text.contains("new 1"));
+        assert!(
+            !left.text.contains("old 1"),
+            "the removed line goes with it"
+        );
+        assert!(left.text.contains("old 0") && left.text.contains("old 2"));
+    }
+
+    #[test]
+    fn shown_again_the_hunks_are_back_and_folded_as_code_folds_them() {
+        use crate::walkthrough::{hidden_runs, hunks, Owner};
+        let (base, head) = walk_changes(&[30, 30, 30, 30]);
+        let b = walk_buffer(&base, &head);
+        let found = hunks(&b, Some(&base));
+        let folds = runs(&b, &[]);
+        let unwalked = hidden_runs(&found, b.len(), |n| {
+            if n == 2 {
+                Owner::Unwalked
+            } else {
+                Owner::Shown
+            }
+        });
+        assert_eq!(unwalked[0].label, HiddenLabel::Unwalked { changes: 1 });
+        let shown = hidden_runs(&found, b.len(), |_| Owner::Shown);
+        assert!(shown.is_empty());
+        assert_eq!(
+            build_hiding(&b, &folds, &shown, &[], None),
+            build(&b, &folds, &[], None)
+        );
+    }
+
+    #[test]
+    fn folds_and_reveals_in_the_hunks_shown_are_as_they_are_with_none_hidden() {
+        use crate::walkthrough::{hidden_runs, hunks, Owner};
+        let (base, head) = walk_changes(&[30, 30, 30, 30]);
+        let b = walk_buffer(&base, &head);
+        let found = hunks(&b, Some(&base));
+        let hidden = hidden_runs(&found, b.len(), |n| {
+            if n == 3 {
+                Owner::Elsewhere(1)
+            } else {
+                Owner::Shown
+            }
+        });
+        let folds = runs(&b, &[]);
+        let between = folds[1];
+        let mut reveals = Reveals::default();
+        reveals.add(between.first_head, between.last_head());
+        let revealed = reveals.apply(&folds);
+        let doc = build_hiding(&b, &revealed, &hidden, &[], None);
+        assert!(
+            doc.folds
+                .iter()
+                .all(|f| f.default_heads != between.default_heads),
+            "the revealed fold stays open"
+        );
+        assert!(doc.row_of_display(between.first).is_some());
+        assert_eq!(
+            doc.folds[0], folds[0],
+            "the fold above the file's first hunk is as it was"
+        );
+        let rows: Vec<&DocRow> = doc
+            .rows
+            .iter()
+            .filter(|r| !matches!(r, DocRow::Line { .. }))
+            .collect();
+        assert_eq!(rows.len(), 2, "the top fold and the run: {rows:?}");
     }
 }

@@ -55,11 +55,12 @@ fn segment(state: ReviewState, which: ItemTab, name: &'static str) -> impl IntoV
             })
             .selectable(false)
     });
-    let action = match which {
-        ItemTab::Conversation => Action::ShowConversation,
-        ItemTab::Code => Action::ShowCode,
+    let content = match which {
+        ItemTab::Conversation => with_shortcut_hint(Action::ShowConversation, label).into_any(),
+        ItemTab::Walkthrough => label.into_any(),
+        ItemTab::Code => with_shortcut_hint(Action::ShowCode, label).into_any(),
     };
-    Container::new(with_shortcut_hint(action, label))
+    Container::new(content)
         .debug_name(format!("{name} pill"))
         .on_event_stop(el::Click, move |_, _| state.show_tab(which))
         .style(move |s| {

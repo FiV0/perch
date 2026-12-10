@@ -3,6 +3,7 @@
 //! re-exports it, where the views over it live.
 
 pub mod code_refs;
+pub mod doc;
 pub mod images;
 pub mod merge;
 pub mod model;

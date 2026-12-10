@@ -19,8 +19,8 @@ use floem::style::CursorStyle;
 use floem::views::{
     dyn_container, dyn_stack, Container, Decorators, Empty, Label, ScrollExt, Stack,
 };
+use perch_core::{Author, CommentThread, WalkStep, Walkthrough};
 use perch_git::Scope;
-use perch_github::{Author, CommentThread, WalkStep, Walkthrough};
 
 use crate::backend::{Backend, Event};
 use crate::icons::SidebarIcon;
@@ -218,7 +218,7 @@ fn write(app: AppState, state: ReviewState, backend: &Backend, chosen: AgentChoi
     };
     let rewriting = rewrite.then(|| stale(state).map_or(0, |s| s.changed.len()));
     let mut progress = walk::Progress::new(chosen.0.name(), &chosen.1, chosen.2.name());
-    progress.run.status = perch_github::RunStatus::Starting;
+    progress.run.status = perch_core::RunStatus::Starting;
     state.walk_note.set(None);
     state.walk_run.set(Some(WalkRun {
         run: progress.run,
@@ -572,7 +572,7 @@ fn agent_picker(app: AppState, state: ReviewState) -> impl IntoView {
             }
             for (backend, model) in group {
                 let checked = model == current;
-                let effort = nearest_effort(&agent, &model, effort);
+                let effort = nearest_effort(&agent, backend, &model, effort);
                 let label = crate::review::threads::model_label(&model);
                 menu = menu.item(label, move |item| {
                     let model = model.clone();
@@ -635,6 +635,10 @@ fn first_run(app: AppState, state: ReviewState, backend: Rc<Backend>) -> impl In
                         backend: String::new(),
                         model: String::new(),
                     },
+                    state
+                        .walk_run
+                        .with_untracked(|run| run.as_ref().map(|r| r.run.clone()))
+                        .as_ref(),
                     20.0,
                 ),
                 Label::derived(move || format!("{} is writing a walkthrough", who())).style(|s| {
@@ -1291,7 +1295,7 @@ fn discussion_row(app: AppState, state: ReviewState, thread: CommentThread) -> i
     };
     let id = thread.id.clone();
     Stack::horizontal((
-        crate::review::threads::author_avatar(app, state, &first.author, 18.0)
+        crate::review::threads::author_avatar(app, state, &first.author, first.run.as_ref(), 18.0)
             .style(|s| s.flex_shrink(0.0_f32)),
         Label::new(name).style(|s| {
             s.font_size(theme::TEXT_META)
@@ -1445,8 +1449,8 @@ mod tests {
     use super::*;
 
     use floem::headless::{HeadlessHarness, TestRoot};
+    use perch_core::{Item, ItemCheckout};
     use perch_git::ChangedFile;
-    use perch_github::{Item, ItemCheckout};
 
     use crate::backend::Command;
     use crate::review::doc::DocRow;
@@ -1596,14 +1600,14 @@ mod tests {
     /// walkthrough.
     fn window(walk: Option<Walkthrough>, tab: ItemTab) -> Window {
         let app = AppState::new();
-        app.agent.set(perch_github::AgentConfig {
+        app.agent.set(perch_core::AgentConfig {
             models: vec!["sonnet".into()],
             model: "sonnet".into(),
-            ..perch_github::AgentConfig::default()
+            ..perch_core::AgentConfig::default()
         });
         let state = ReviewState::new();
         let now = "2026-10-26T12:00:00Z".parse().unwrap();
-        let mut item = Item::new("slatedb/slatedb", now);
+        let mut item = Item::new(&"slatedb/slatedb".parse().unwrap(), now);
         item.id = "pr".into();
         item.checkout = Some(ItemCheckout {
             branch: "perch/pr-812".into(),
@@ -1689,11 +1693,11 @@ mod tests {
     }
 
     #[test]
-    fn cmd_shift_1_and_2_still_go_to_conversation_and_code() {
+    fn cmd_1_and_2_still_go_to_conversation_and_code() {
         let mut w = walking();
-        w.key(Code::Digit2, "2", crate::ui::OS_MOD | Modifiers::SHIFT);
+        w.key(Code::Digit2, "2", crate::ui::OS_MOD);
         assert_eq!(w.state.tab.get_untracked(), ItemTab::Code);
-        w.key(Code::Digit1, "1", crate::ui::OS_MOD | Modifiers::SHIFT);
+        w.key(Code::Digit1, "1", crate::ui::OS_MOD);
         assert_eq!(w.state.tab.get_untracked(), ItemTab::Conversation);
     }
 
@@ -2151,7 +2155,7 @@ mod tests {
         );
 
         // Back comes back to the step.
-        w.key(Code::Minus, "-", Modifiers::CONTROL);
+        w.key(Code::BracketLeft, "[", crate::ui::OS_MOD);
         assert_eq!(w.state.tab.get_untracked(), ItemTab::Walkthrough);
         assert_eq!(w.on().as_deref(), Some("s1"));
     }
@@ -2163,30 +2167,34 @@ mod tests {
         CommentThread {
             id: id.into(),
             worktree_id: "pr".into(),
-            origin: perch_github::ThreadOrigin::GitHub,
-            github_id: Some(1),
-            anchor: Some(perch_github::Anchor {
+            origin: perch_core::ThreadOrigin::Remote,
+            remote: Some(perch_core::RemoteThread {
+                id: perch_core::RemoteId::new("gh:rc:1"),
+                root_comment_id: perch_core::RemoteId::new("gh:rc:1"),
+                reply_handle: None,
+                remote_state: None,
+            }),
+            anchor: Some(perch_core::Anchor {
                 path: "src/store.rs".into(),
                 start_line: line,
                 line,
-                side: perch_github::Side::Right,
+                side: perch_core::Side::Right,
                 commit_sha: "head000000".into(),
             }),
             outdated: false,
             resolved: false,
-            node_id: None,
             can_resolve: false,
             created_at: now,
-            messages: vec![perch_github::CommentMessage {
+            messages: vec![perch_core::CommentMessage {
                 id: format!("{id}-1"),
                 thread_id: id.into(),
-                origin: perch_github::ThreadOrigin::GitHub,
-                author: Author::GitHubUser("alice".into()),
+                origin: perch_core::ThreadOrigin::Remote,
+                author: Author::RemoteUser("alice".into()),
                 body: format!("A word about line {line}."),
                 created_at: now,
                 run: None,
-                github_id: Some(1),
-                node_id: None,
+                remote_id: Some(perch_core::RemoteId::new("gh:rc:1")),
+                handle: None,
                 html_url: None,
                 diff_hunk: None,
                 reactions: Default::default(),
@@ -2213,7 +2221,7 @@ mod tests {
             w.state.pending_focus_card.get_untracked() == card
                 || w.state.focus_card.get_untracked() == card
         );
-        w.key(Code::Minus, "-", Modifiers::CONTROL);
+        w.key(Code::BracketLeft, "[", crate::ui::OS_MOD);
         assert_eq!(w.state.tab.get_untracked(), ItemTab::Walkthrough);
     }
 

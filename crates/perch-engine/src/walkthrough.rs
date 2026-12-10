@@ -14,8 +14,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use perch_git::{ChangedFile, DisplayBuffer, LineStatus, Row};
 use perch_core::{WalkFile, WalkStep, Walkthrough};
+use perch_git::{ChangedFile, DisplayBuffer, LineStatus, Row};
 use perch_knowledge::sanitize::{clean, one_line};
 
 use crate::ask::{trimmed_lines, untrusted_block, Prompt, MAX_BODY_LINES};
@@ -34,6 +34,7 @@ pub fn agent_name(backend: perch_agent::Backend) -> &'static str {
         perch_agent::Backend::ClaudeCode => "Claude",
         perch_agent::Backend::Codex => "Codex",
         perch_agent::Backend::Gemini => "Gemini",
+        perch_agent::Backend::OpenCode => "OpenCode",
     }
 }
 
@@ -773,7 +774,7 @@ pub fn landing(walk: &Walkthrough, merged: &[WalkStep], on: &str) -> Option<Stri
 /// for the check and not for the reader.
 #[derive(Debug, Clone, Default)]
 pub struct Progress {
-    pub run: perch_github::RunRecord,
+    pub run: perch_core::RunRecord,
     /// Each pending call's step, by the call's id.
     tools: HashMap<String, usize>,
     pub answer: String,
@@ -783,7 +784,7 @@ impl Progress {
     /// A run asked of `backend` (by `perch_agent::Backend::name`), at
     /// `model` and `effort`, starting now.
     pub fn new(backend: &str, model: &str, effort: &str) -> Self {
-        let run = perch_github::RunRecord {
+        let run = perch_core::RunRecord {
             id: "walkthrough".into(),
             backend: backend.into(),
             requested_model: model.into(),
@@ -801,7 +802,7 @@ impl Progress {
 
     pub fn apply(&mut self, event: &perch_agent::RunEvent) {
         use perch_agent::RunEvent;
-        use perch_github::{RunStatus, RunStep};
+        use perch_core::{RunStatus, RunStep};
         let run = &mut self.run;
         match event {
             RunEvent::Started { model, .. } => {
@@ -865,7 +866,7 @@ impl Progress {
                 output_tokens,
                 cached_input_tokens,
             } => {
-                run.usage = Some(perch_github::RunUsage {
+                run.usage = Some(perch_core::RunUsage {
                     input_tokens: *input_tokens,
                     output_tokens: *output_tokens,
                     cached_input_tokens: *cached_input_tokens,
@@ -893,7 +894,7 @@ impl Progress {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::review::doc::{build_hiding, build_split_hiding, DocRow, Reveals};
+    use crate::review::doc;
     use perch_git::file_diff;
 
     fn buffer(base: &str, head: &str) -> DisplayBuffer {
@@ -1086,124 +1087,6 @@ mod tests {
                 },
             }]
         );
-    }
-
-    #[test]
-    fn a_step_showing_one_and_three_hides_two_in_the_stacked_layout() {
-        let (base, head) = changes(&[30, 30, 30, 30]);
-        let b = buffer(&base, &head);
-        let found = hunks(&b, Some(&base));
-        let hidden = hidden_runs(&found, b.len(), one_and_three(5));
-        let folds = doc::runs(&b, &[]);
-        let doc = build_hiding(&b, &folds, &hidden, &[], None);
-
-        // The fold above hunk 1, hunk 1, the run, hunk 3, the fold below.
-        let dividers: Vec<&DocRow> = doc
-            .rows
-            .iter()
-            .filter(|r| matches!(r, DocRow::Divider { .. } | DocRow::Hidden { .. }))
-            .collect();
-        assert_eq!(dividers.len(), 3);
-        assert_eq!(doc.folds.len(), 2, "the folds inside the run are gone");
-        let row = doc
-            .rows
-            .iter()
-            .position(|r| matches!(r, DocRow::Hidden { .. }))
-            .unwrap();
-        assert_eq!(doc.hidden_of(row), Some(hidden[0]));
-        assert!(doc.text.contains("new 0") && doc.text.contains("new 2"));
-        assert!(!doc.text.contains("new 1") && !doc.text.contains("old 1"));
-        assert_eq!(doc.row_of_display(found[0].last), Some(row - 1));
-        assert_eq!(doc.row_of_display(found[2].first), Some(row + 1));
-        for display in hidden[0].first..=hidden[0].last {
-            assert_eq!(doc.row_of_display(display), None, "display line {display}");
-        }
-    }
-
-    #[test]
-    fn a_step_showing_one_and_three_hides_two_in_a_split_too() {
-        let (base, head) = changes(&[30, 30, 30, 30]);
-        let b = buffer(&base, &head);
-        let diff = file_diff(&base, &head);
-        let alignment = perch_git::alignment(&diff, &base, &head);
-        let found = hunks(&b, Some(&base));
-        let hidden = hidden_runs(&found, b.len(), one_and_three(5));
-        let folds = doc::runs(&b, &[]);
-        let (left, right) = build_split_hiding(&alignment, &base, &b, &folds, &hidden, &[], None);
-        assert_eq!(left.len(), right.len());
-        let rows: Vec<usize> = (0..right.len())
-            .filter(|&r| right.hidden_of(r).is_some())
-            .collect();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(left.hidden_of(rows[0]), right.hidden_of(rows[0]));
-        assert!(!right.text.contains("new 1"));
-        assert!(
-            !left.text.contains("old 1"),
-            "the removed line goes with it"
-        );
-        assert!(left.text.contains("old 0") && left.text.contains("old 2"));
-    }
-
-    #[test]
-    fn shown_again_the_hunks_are_back_and_folded_as_code_folds_them() {
-        let (base, head) = changes(&[30, 30, 30, 30]);
-        let b = buffer(&base, &head);
-        let found = hunks(&b, Some(&base));
-        let folds = doc::runs(&b, &[]);
-        let unwalked = hidden_runs(&found, b.len(), |n| {
-            if n == 2 {
-                Owner::Unwalked
-            } else {
-                Owner::Shown
-            }
-        });
-        assert_eq!(unwalked[0].label, HiddenLabel::Unwalked { changes: 1 });
-        // Show puts hunk 2 back: nothing is hidden, and the document is
-        // Code's.
-        let shown = hidden_runs(&found, b.len(), |_| Owner::Shown);
-        assert!(shown.is_empty());
-        assert_eq!(
-            build_hiding(&b, &folds, &shown, &[], None),
-            doc::build(&b, &folds, &[], None)
-        );
-    }
-
-    #[test]
-    fn folds_and_reveals_in_the_hunks_shown_are_as_they_are_with_none_hidden() {
-        let (base, head) = changes(&[30, 30, 30, 30]);
-        let b = buffer(&base, &head);
-        let found = hunks(&b, Some(&base));
-        let hidden = hidden_runs(&found, b.len(), |n| {
-            if n == 3 {
-                Owner::Elsewhere(1)
-            } else {
-                Owner::Shown
-            }
-        });
-        let folds = doc::runs(&b, &[]);
-        // The fold between hunks 1 and 2 revealed whole.
-        let between = folds[1];
-        let mut reveals = Reveals::default();
-        reveals.add(between.first_head, between.last_head());
-        let revealed = reveals.apply(&folds);
-        let doc = build_hiding(&b, &revealed, &hidden, &[], None);
-        assert!(
-            doc.folds
-                .iter()
-                .all(|f| f.default_heads != between.default_heads),
-            "the revealed fold stays open"
-        );
-        assert!(doc.row_of_display(between.first).is_some());
-        assert_eq!(
-            doc.folds[0], folds[0],
-            "the fold above the file's first hunk is as it was"
-        );
-        let rows: Vec<&DocRow> = doc
-            .rows
-            .iter()
-            .filter(|r| !matches!(r, DocRow::Line { .. }))
-            .collect();
-        assert_eq!(rows.len(), 2, "the top fold and the run: {rows:?}");
     }
 
     // The check.

@@ -495,6 +495,7 @@ mod tests {
             },
             binary: path == "binary",
             head_blob: None,
+            base_blob: None,
             old_path: None,
             additions: 0,
             deletions: 0,
@@ -562,6 +563,7 @@ mod tests {
                 status: ChangeStatus::Added,
                 binary: false,
                 head_blob: None,
+                base_blob: None,
                 additions: 0,
                 deletions: 0,
             })
@@ -606,6 +608,7 @@ mod tests {
             status: ChangeStatus::Modified,
             binary: false,
             head_blob: None,
+            base_blob: None,
             additions: 0,
             deletions: 0,
         });

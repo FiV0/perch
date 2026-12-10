@@ -22,7 +22,7 @@ use perch_core::items::{Checkout as ItemCheckout, Item, Subject, SubjectKind};
 use perch_core::model::Thread;
 use perch_core::reactions::Reactions;
 use perch_core::workflow_runs::Checks;
-use perch_core::{RepoKey, WalkFile, WalkStep, Walkthrough};
+use perch_core::{RepoKey, Walkthrough};
 
 mod history_store;
 mod item_changes;
@@ -9307,12 +9307,12 @@ mod tests {
             model: "sonnet".into(),
             effort: "medium".into(),
             written_at: "2026-10-26T09:00:00Z".parse().unwrap(),
-            files: vec![WalkFile {
+            files: vec![perch_core::WalkFile {
                 path: "src/scan.rs".into(),
                 base_blob: Some("b".into()),
                 head_blob: None,
             }],
-            steps: vec![WalkStep {
+            steps: vec![perch_core::WalkStep {
                 id: "s1".into(),
                 title: "The scan".into(),
                 path: "src/scan.rs".into(),

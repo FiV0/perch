@@ -1506,20 +1506,20 @@ pub enum Event {
     /// it has none.
     Walkthrough {
         item_id: String,
-        walkthrough: Option<Arc<perch_github::Walkthrough>>,
+        walkthrough: Option<Arc<perch_core::Walkthrough>>,
     },
     /// Where a walkthrough run has got to: the run as the pane draws it,
     /// never stored, and for a Rewrite how many steps it writes again.
     WalkthroughProgress {
         item_id: String,
-        run: Box<perch_github::RunRecord>,
+        run: Box<perch_core::RunRecord>,
         rewriting: Option<usize>,
     },
     /// A walkthrough that passed the check, kept in place of the item's
     /// last.
     WalkthroughWritten {
         item_id: String,
-        walkthrough: Arc<perch_github::Walkthrough>,
+        walkthrough: Arc<perch_core::Walkthrough>,
     },
     /// A walkthrough run that left nothing, and why, in the agent's words
     /// or Perch's.

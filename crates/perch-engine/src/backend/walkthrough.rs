@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 
+use perch_core::Walkthrough;
 use perch_git::Checkout;
-use perch_github::Walkthrough;
 
 use super::{Ctx, Event, MAX_FILE_BYTES};
 use crate::walkthrough::{self as walk, ListedFile, Progress};
@@ -18,7 +18,7 @@ use crate::walkthrough::{self as walk, ListedFile, Progress};
 /// has got to, for a window that opens the item while it goes.
 struct Live {
     run: Arc<perch_agent::Run>,
-    progress: perch_github::RunRecord,
+    progress: perch_core::RunRecord,
     rewriting: Option<usize>,
 }
 

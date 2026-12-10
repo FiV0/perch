@@ -140,6 +140,7 @@ mod tests {
                     additions: 0,
                     deletions: 0,
                     head_blob: None,
+                    base_blob: None,
                 })
                 .collect(),
             );

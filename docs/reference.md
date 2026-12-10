@@ -237,7 +237,7 @@ step, with **Go**, and what no step has behind one with **Show**. Turning off
 **Fold to changes** in the strip's view menu shows the file's whole diff
 until you leave the step. A link in
 the summary to a line the step shows stays on the step and lights the line;
-any other goes to Code, and `Ctrl--` comes back. Walkthrough adds no tab to
+any other goes to Code, and `Cmd-[` comes back. Walkthrough adds no tab to
 Code.
 
 A walkthrough is written for one commit. When a push changes a file a step is

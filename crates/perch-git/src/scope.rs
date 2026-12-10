@@ -403,6 +403,7 @@ async fn add_untracked(
                     deletions: 0,
                     binary: false,
                     head_blob: None,
+                    base_blob: None,
                 });
                 continue;
             }
